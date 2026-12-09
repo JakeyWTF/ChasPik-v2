@@ -1,0 +1,1190 @@
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  fetchUserFromSupabase,
+  fetchTeamMembersFromSupabase,
+  createPointInSupabase,
+  joinPointInSupabase,
+  profileLoginInSupabase,
+  updateRateSettingsInSupabase,
+  fetchShiftsFromSupabase,
+  savePlannedShiftToSupabase,
+  saveActualShiftToSupabase,
+  deleteShiftInSupabase,
+  swapShiftInSupabase,
+  generatePatternShiftsInSupabase,
+  resetPlannedShiftsInSupabase,
+  fetchTtkCardsFromSupabase,
+  saveTtkCardToSupabase,
+  saveTtkBatchToSupabase,
+  deleteTtkCardInSupabase,
+} from './src/services/supabaseService.ts';
+import { getCurrencyCode, getCurrencySymbol } from './src/lib/currency.ts';
+import { getLocale, getTranslations, normalizeLanguage, type Language } from './src/lib/i18n.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
+
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+function resolveRequestLang(req: express.Request): Language {
+  const queryLang = normalizeLanguage(req.query.lang);
+  if (queryLang) return queryLang;
+  const headerLang = normalizeLanguage(req.headers['accept-language']);
+  if (headerLang) return headerLang;
+  return 'ru';
+}
+
+// Helper to get Telegram user ID or username from header or query param
+function getTgId(req: express.Request): string {
+  const headerId = req.headers['x-telegram-user-id'] as string;
+  if (headerId && headerId !== 'null' && headerId !== 'undefined' && headerId !== '') return headerId;
+  const queryId = req.query.tg_id as string;
+  if (queryId && queryId !== 'null' && queryId !== 'undefined' && queryId !== '') return queryId;
+  return '';
+}
+
+// ---------------- API ROUTES (POWERED BY SUPABASE) ----------------
+
+// Get current user and workplace status
+app.get('/api/me', async (req, res) => {
+  try {
+    const tgId = getTgId(req);
+    if (!tgId) {
+      return res.json({ registered: false });
+    }
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.json({ registered: false, tg_id: tgId });
+    }
+    return res.json({ registered: true, user });
+  } catch (error) {
+    console.error('Error in /api/me:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.json({ success: true });
+});
+
+// Login into personal employee profile by username and 4-digit PIN
+app.post('/api/auth/profile-login', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const { username, pin_code, tg_id } = req.body;
+    const identifier = username || tg_id;
+    if (!identifier) {
+      return res.status(400).json({ error: t.errors.enterLogin });
+    }
+
+    const result = await profileLoginInSupabase(identifier, pin_code || '');
+    res.json({
+      success: true,
+      user: result.user,
+      workplace: result.workplace,
+    });
+  } catch (error: any) {
+    console.error('Error in /api/auth/profile-login:', error);
+    res.status(400).json({ error: error.message || t.auth.telegramAuthError });
+  }
+});
+
+// List team users for point
+app.get('/api/users', async (req, res) => {
+  try {
+    const workplaceId = (req.query.workplace_id as string) || '';
+    const users = await fetchTeamMembersFromSupabase(workplaceId);
+    res.json({ users });
+  } catch (error) {
+    console.error('Error fetching users:', error);
+    res.status(500).json({ error: 'Failed to fetch users' });
+  }
+});
+
+// Create a new workplace point
+app.post(['/api/workplaces/create', '/api/places/create'], async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const { name, pin_code, user_name, username, role_title, hourly_rate } = req.body;
+    let tgId = getTgId(req) || req.body.tg_id;
+    if (!tgId) {
+      tgId = username || 'usr-' + Math.floor(1000 + Math.random() * 9000);
+    }
+
+    if (!name || !pin_code) {
+      return res.status(400).json({ error: t.auth.workplaceAndPinRequired });
+    }
+
+    const cleanUsername = username ? username.trim() : (user_name ? user_name.trim() : 'user');
+    const result = await createPointInSupabase({
+      name,
+      pin_code,
+      user_name: user_name || t.common.employee,
+      username: cleanUsername,
+      role_title,
+      hourly_rate,
+      tg_id: tgId,
+    });
+
+    res.json({
+      success: true,
+      workplace: result.workplace,
+      user: result.user,
+      tg_id: result.user.tg_id,
+    });
+  } catch (error: any) {
+    console.error('Error creating workplace in Supabase:', error);
+    res.status(500).json({ error: error.message || t.errors.actionCreatePoint });
+  }
+});
+
+// Join existing workplace point by code + pin
+app.post(['/api/workplaces/join', '/api/places/join'], async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const { code, pin_code, user_name, username, role_title, hourly_rate } = req.body;
+    let tgId = getTgId(req) || req.body.tg_id;
+    if (!tgId) {
+      tgId = username || 'usr-' + Math.floor(1000 + Math.random() * 9000);
+    }
+
+    if (!code || !pin_code) {
+      return res.status(400).json({ error: t.auth.enterPointCodeAndPinError });
+    }
+
+    const cleanUsername = username ? username.trim() : (user_name ? user_name.trim() : 'user');
+    const result = await joinPointInSupabase({
+      code,
+      pin_code,
+      user_name: user_name || t.common.employee,
+      username: cleanUsername,
+      role_title,
+      hourly_rate,
+      tg_id: tgId,
+    });
+
+    res.json({
+      success: true,
+      workplace: result.workplace,
+      user: result.user,
+      tg_id: result.user.tg_id,
+    });
+  } catch (error: any) {
+    console.error('Error joining workplace in Supabase:', error);
+    res.status(400).json({ error: error.message || t.errors.actionJoinPoint });
+  }
+});
+
+// Update personal rate settings
+app.post('/api/user/rate-settings', async (req, res) => {
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+
+    const updated = await updateRateSettingsInSupabase(user.id, req.body);
+    res.json({ success: true, user: updated });
+  } catch (error: any) {
+    console.error('Error updating rate settings:', error);
+    res.status(500).json({ error: error.message || 'Failed to update rate settings' });
+  }
+});
+
+// Update workplace settings
+app.post(['/api/workplaces/:id/settings', '/api/places/:id/settings'], async (req, res) => {
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (user) {
+      const updated = await updateRateSettingsInSupabase(user.id, { schedule_mode: req.body.schedule_mode });
+      return res.json({ success: true, workplace: { schedule_mode: updated.schedule_mode } });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    res.json({ success: true });
+  }
+});
+
+// Get ACTUAL shifts (ФАКТ)
+app.get('/api/shifts', async (req, res) => {
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.json({ shifts: [], stats: { totalEarned: 0, totalHours: 0, shiftsCount: 0 } });
+    }
+
+    const month = req.query.month as string;
+    const result = await fetchShiftsFromSupabase({
+      pointCode: user.workplace_code,
+      month,
+      userId: user.id,
+      username: user.username,
+    });
+
+    res.json({
+      shifts: result.myShifts,
+      stats: result.stats,
+    });
+  } catch (error) {
+    console.error('Error fetching shifts from Supabase:', error);
+    res.status(500).json({ error: 'Failed to fetch shifts' });
+  }
+});
+
+// Save or update ACTUAL shift (ФАКТ)
+app.post('/api/shifts', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.status(400).json({ error: t.errors.pointNotFound });
+    }
+
+    const { date, start_time, end_time, hourly_rate, tips, is_day_off } = req.body;
+    const shift = await saveActualShiftToSupabase({
+      point_code: user.workplace_code,
+      user_id: user.id,
+      username: user.username || user.name,
+      date,
+      start_time: start_time || '12:00',
+      end_time: end_time || '00:00',
+      hourly_rate: Number(hourly_rate) || user.hourly_rate || 350,
+      tips: Number(tips) || 0,
+      is_day_off: is_day_off ? 1 : 0,
+      currency: req.body.currency || user.currency,
+    });
+
+    res.json({ success: true, shift });
+  } catch (error: any) {
+    console.error('Error saving actual shift in Supabase:', error);
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
+  }
+});
+
+// Delete an ACTUAL shift
+app.delete('/api/shifts/:id', async (req, res) => {
+  try {
+    await deleteShiftInSupabase(req.params.id);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to delete shift' });
+  }
+});
+
+// Confirm planned shift into actual shift
+app.post('/api/shifts/confirm-plan', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.status(400).json({ error: t.errors.pointNotFound });
+    }
+
+    const { date, tips = 0 } = req.body;
+    await saveActualShiftToSupabase({
+      point_code: user.workplace_code,
+      user_id: user.id,
+      username: user.username || user.name,
+      date,
+      start_time: '12:00',
+      end_time: '00:00',
+      hourly_rate: user.hourly_rate || 350,
+      tips: Number(tips) || 0,
+      is_day_off: 0,
+      currency: user.currency,
+    });
+
+    res.json({ success: true, message: date });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
+  }
+});
+
+// Get PLANNED shifts
+app.get('/api/planned-shifts', async (req, res) => {
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.json({ plannedShifts: [], planStats: { plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 } });
+    }
+
+    const month = req.query.month as string;
+    const result = await fetchShiftsFromSupabase({
+      pointCode: user.workplace_code,
+      month,
+      userId: user.id,
+      username: user.username,
+    });
+
+    res.json({
+      plannedShifts: result.plannedShifts,
+      planStats: result.planStats,
+    });
+  } catch (error) {
+    console.error('Error fetching planned shifts from Supabase:', error);
+    res.status(500).json({ error: 'Failed to fetch planned shifts' });
+  }
+});
+
+// Save or update PLANNED shift
+app.post('/api/planned-shifts', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.status(400).json({ error: t.errors.pointNotFound });
+    }
+
+    const { date, target_user_id, is_day_off, start_time, end_time, schedule_type } = req.body;
+    const team = await fetchTeamMembersFromSupabase(user.workplace_code);
+    const targetMember = team.find((m) => m.id === target_user_id) || user;
+
+    const plannedShift = await savePlannedShiftToSupabase({
+      point_code: user.workplace_code,
+      user_id: targetMember.id,
+      username: targetMember.username || targetMember.name,
+      date,
+      start_time: start_time || '12:00',
+      end_time: end_time || '00:00',
+      hourly_rate: targetMember.hourly_rate || user.hourly_rate || 350,
+      schedule_type: schedule_type || 'weekly',
+      is_day_off: is_day_off ? 1 : 0,
+    });
+
+    res.json({ success: true, plannedShift });
+  } catch (error: any) {
+    console.error('Error saving planned shift in Supabase:', error);
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
+  }
+});
+
+// Delete a PLANNED shift
+app.delete('/api/planned-shifts/:id', async (req, res) => {
+  try {
+    await deleteShiftInSupabase(req.params.id);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to delete planned shift' });
+  }
+});
+
+// Generate cyclic pattern
+app.post('/api/planned-shifts/generate-pattern', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.status(400).json({ error: t.errors.pointNotFound });
+    }
+
+    const { target_user_id, pattern, start_date, day_in_cycle, target_month, start_time, end_time } = req.body;
+    const team = await fetchTeamMembersFromSupabase(user.workplace_code);
+    const targetMember = team.find((m) => m.id === target_user_id) || user;
+
+    const count = await generatePatternShiftsInSupabase({
+      point_code: user.workplace_code,
+      target_user: targetMember,
+      pattern: pattern || '2/2',
+      start_date,
+      day_in_cycle,
+      target_month,
+      start_time,
+      end_time,
+    });
+
+    res.json({ success: true, count });
+  } catch (error: any) {
+    console.error('Error generating pattern in Supabase:', error);
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
+  }
+});
+
+// Reset planned shifts for month
+app.post('/api/planned-shifts/reset', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const tgId = getTgId(req);
+    const user = await fetchUserFromSupabase(tgId);
+    if (!user || !user.workplace_code) {
+      return res.status(400).json({ error: t.errors.pointNotFound });
+    }
+
+    const { month, target_user_id } = req.body;
+    const team = await fetchTeamMembersFromSupabase(user.workplace_code);
+    const targetMember = target_user_id ? team.find((m) => m.id === target_user_id) : undefined;
+
+    await resetPlannedShiftsInSupabase({
+      point_code: user.workplace_code,
+      month,
+      target_user_id,
+      target_username: targetMember?.username,
+    });
+
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('Error resetting planned shifts in Supabase:', error);
+    res.status(500).json({ error: error.message || t.errors.actionResetSchedule });
+  }
+});
+
+// Shift swap exchange on PLANNED shifts (Биржа подмен)
+app.post('/api/planned-shifts/:id/swap', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
+  try {
+    const tgId = getTgId(req);
+    const currentUser = await fetchUserFromSupabase(tgId);
+    if (!currentUser) return res.status(403).json({ error: 'Unauthorized' });
+
+    const { action } = req.body;
+    await swapShiftInSupabase(req.params.id, action, {
+      id: currentUser.id,
+      username: currentUser.username || currentUser.name,
+    });
+
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('Error in planned shift swap in Supabase:', error);
+    res.status(400).json({ error: error.message || t.errors.actionSwapTake });
+  }
+});
+
+// Month summary text generator for copy/export
+app.get('/api/report/summary', async (req, res) => {
+  try {
+    const tgId = getTgId(req);
+    const month = (req.query.month as string) || new Date().toISOString().slice(0, 7);
+    const user = await fetchUserFromSupabase(tgId);
+
+    if (!user || !user.workplace_code) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const lang: Language =
+      normalizeLanguage(req.query.lang) ||
+      normalizeLanguage(user.language) ||
+      resolveRequestLang(req);
+    const t = getTranslations(lang);
+    const locale = getLocale(lang);
+
+    const { myShifts } = await fetchShiftsFromSupabase({
+      pointCode: user.workplace_code,
+      month,
+      userId: user.id,
+      username: user.username,
+    });
+
+    let totalHours = 0;
+    let totalBaseEarned = 0;
+    let totalPersonalSalesEarned = 0;
+    let totalSharedSalesEarned = 0;
+    let totalTips = 0;
+
+    const [year, m] = month.split('-');
+    const monthName = t.dates.monthsNominative[parseInt(m, 10) - 1] || month;
+
+    const currencyCode = getCurrencyCode(user.currency);
+    const sym = getCurrencySymbol(currencyCode);
+
+    let text = `${t.report.titlePrefix} ${monthName.toUpperCase()} ${year}\n`;
+    text += `${t.report.employeeLine} ${user.name} (${user.role_title})\n`;
+    text += `${t.report.workplaceLine} ${user.workplace_name || t.common.point} [${user.workplace_code || '---'}]\n`;
+    text += `${t.report.currencyLine} ${currencyCode} (${sym})\n`;
+    text += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+
+    myShifts.forEach((s) => {
+      const d = s.date.split('-')[2];
+      const shiftSym = getCurrencySymbol(s.currency || currencyCode);
+      totalHours += s.hours_worked;
+      const baseEarned = (s.base_earned !== undefined) ? s.base_earned : ((s.total_earned || 0) - (s.tips || 0));
+      const personalEarned = s.personal_sales_earned || 0;
+      const sharedEarned = s.shared_sales_earned || 0;
+
+      totalBaseEarned += baseEarned;
+      totalPersonalSalesEarned += personalEarned;
+      totalSharedSalesEarned += sharedEarned;
+      totalTips += s.tips || 0;
+
+      text += `📅 ${d}.${m} | ${s.start_time} - ${s.end_time} (${s.hours_worked}${t.common.hoursShort}) → ${baseEarned.toLocaleString(locale)} ${shiftSym}`;
+      if (personalEarned > 0) {
+        text += ` + ${t.report.personalPctShort}: ${personalEarned.toLocaleString(locale)} ${shiftSym}`;
+      }
+      if (sharedEarned > 0) {
+        text += ` + ${t.report.sharedPctShort}: ${sharedEarned.toLocaleString(locale)} ${shiftSym}`;
+      }
+      if (s.tips > 0) {
+        text += ` + ${t.report.tipsShort}: ${s.tips.toLocaleString(locale)} ${shiftSym}`;
+      }
+      text += `\n`;
+    });
+
+    const grandTotal = totalBaseEarned + totalPersonalSalesEarned + totalSharedSalesEarned + totalTips;
+    text += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+    text += `${t.report.totalShiftsLine} ${myShifts.length}\n`;
+    text += `${t.report.totalHoursLine} ${totalHours.toFixed(1)} ${t.common.hoursShort}\n`;
+    text += `${t.report.basePayLine} ${totalBaseEarned.toLocaleString(locale)} ${sym}\n`;
+    if (totalPersonalSalesEarned > 0) {
+      text += `${t.report.personalSalesLine} ${totalPersonalSalesEarned.toLocaleString(locale)} ${sym}\n`;
+    }
+    if (totalSharedSalesEarned > 0) {
+      text += `${t.report.sharedSalesLine} ${totalSharedSalesEarned.toLocaleString(locale)} ${sym}\n`;
+    }
+    if (totalTips > 0) {
+      text += `${t.report.tipsLine} ${totalTips.toLocaleString(locale)} ${sym}\n`;
+    }
+    text += `${t.report.grandTotalLine} ${grandTotal.toLocaleString(locale)} ${sym}\n`;
+    text += `\n${t.report.footerLine}`;
+
+    res.json({
+      text,
+      stats: {
+        shiftsCount: myShifts.length,
+        totalHours: Math.round(totalHours * 10) / 10,
+        totalBaseEarned,
+        totalPersonalSalesEarned,
+        totalSharedSalesEarned,
+        totalTips,
+        grandTotal,
+        currency: currencyCode,
+      },
+    });
+  } catch (error) {
+    console.error('Error generating summary:', error);
+    res.status(500).json({ error: 'Failed to generate report' });
+  }
+});
+
+const DEFAULT_GEMINI_SERVER_KEY =
+  'AQ.Ab8RN6IQCMxI_hhCjy9ruTAteIL3ZVdMmnkWtJeOgXKY4CNVDA';
+const DEFAULT_GEMINI_PROJECT_ID = '744363800848';
+const DEFAULT_OPENROUTER_SERVER_KEY =
+  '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';
+const GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
+
+// Check if server-side AI keys are configured
+app.get('/api/ttk/ai-status', (_req, res) => {
+  const hasEnvKey = Boolean(
+    process.env.GEMINI_API_KEY ||
+      DEFAULT_GEMINI_SERVER_KEY ||
+      process.env.OPENROUTER_API_KEY ||
+      DEFAULT_OPENROUTER_SERVER_KEY
+  );
+  res.json({ hasEnvKey, projectId: process.env.GEMINI_PROJECT_ID || DEFAULT_GEMINI_PROJECT_ID });
+});
+
+// Fetch TTK cards for point
+app.get('/api/ttk/cards', async (req, res) => {
+  try {
+    const pointCode = String(req.query.point_code || req.query.pointCode || '').trim();
+    if (!pointCode) {
+      return res.json({ cards: [], deletedDemoIds: [] });
+    }
+    const result = await fetchTtkCardsFromSupabase({ pointCode });
+    res.json({ success: true, cards: result.cards, deletedDemoIds: result.deletedDemoIds });
+  } catch (error: any) {
+    console.error('Error in GET /api/ttk/cards:', error);
+    res.status(500).json({ error: error?.message || 'Failed to fetch TTK cards' });
+  }
+});
+
+// Save single or batch TTK cards
+app.post('/api/ttk/cards', async (req, res) => {
+  try {
+    const pointCode = String(req.body.point_code || req.body.pointCode || '').trim();
+    if (!pointCode) {
+      return res.status(400).json({ error: 'Point code is required' });
+    }
+    const { card, cards, author_id, author_name } = req.body;
+    if (Array.isArray(cards) && cards.length > 0) {
+      const savedCards = await saveTtkBatchToSupabase({
+        pointCode,
+        cards,
+        authorId: author_id,
+        authorName: author_name,
+      });
+      return res.json({ success: true, cards: savedCards });
+    }
+    if (card && typeof card === 'object') {
+      const savedCard = await saveTtkCardToSupabase({
+        pointCode,
+        card,
+        authorId: author_id,
+        authorName: author_name,
+      });
+      return res.json({ success: true, card: savedCard });
+    }
+    return res.status(400).json({ error: 'No card or cards provided' });
+  } catch (error: any) {
+    console.error('Error in POST /api/ttk/cards:', error);
+    res.status(500).json({ error: error?.message || 'Failed to save TTK card' });
+  }
+});
+
+// Delete TTK card
+app.delete('/api/ttk/cards/:id', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    const pointCode = String(req.query.point_code || req.query.pointCode || req.body.point_code || '').trim();
+    if (!cardId || !pointCode) {
+      return res.status(400).json({ error: 'cardId and point_code are required' });
+    }
+    await deleteTtkCardInSupabase({ cardId, pointCode });
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('Error in DELETE /api/ttk/cards/:id:', error);
+    res.status(500).json({ error: error?.message || 'Failed to delete TTK card' });
+  }
+});
+
+const TTK_SERVER_SYSTEM_PROMPT = `Ты технолог общепита. Извлеки из документа/таблицы/фото все ТТК (рецепты).
+Верни СТРОГО валидный JSON-массив (без \`\`\`json, без рассуждений и лишнего текста):
+[{"title":"Название (или \"\")","category":"Заготовки"|"Напитки"|"Блюда","subcategory":"Лимонады"|"Чай и кофе"|"Коктейли"|"","outputAmount":0,"outputUnit":"г"|"мл"|"л"|"шт"|"кг","ingredients":[{"name":"Продукт","amount":100,"unit":"г"|"мл"|"л"|"шт"|"кг"}],"instruction":"Технология приготовления (или \"\")"}]
+Правила очистки:
+1. Не добавляй в ingredients символы, тире, равно, звездочки и мусор ("=", "==", "ho =", "S", "EE pe nee", "---").
+2. Каждый ингредиент — реальный продукт, число amount (иначе 0) и unit (г/мл/л/шт/кг).
+3. Если title нечитаем — ставь "".
+4. outputAmount бери только если выход явно указан, иначе 0.
+5. В instruction только процесс приготовления/сборки, без строк ингредиентов.`;
+
+const TEXT_FREE_MODELS = [
+  'nvidia/nemotron-3.5-lightning:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free',
+];
+
+const VISION_FREE_MODELS = [
+  'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free',
+];
+
+function extractMessageTextContent(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object') {
+          const obj = part as Record<string, unknown>;
+          if (typeof obj.text === 'string') return obj.text;
+          if (typeof obj.content === 'string') return obj.content;
+          if (typeof obj.summary === 'string') return obj.summary;
+        }
+        return '';
+      })
+      .join('\n')
+      .trim();
+  }
+  return '';
+}
+
+function tryExtractJsonString(rawText: string): string | null {
+  let text = String(rawText || '')
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .trim();
+  if (!text) return null;
+
+  text = text
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    JSON.parse(text);
+    return text;
+  } catch {
+    const firstBracket = text.indexOf('[');
+    const lastBracket = text.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+      const slice = text.slice(firstBracket, lastBracket + 1);
+      try {
+        JSON.parse(slice);
+        return slice;
+      } catch {
+        // continue
+      }
+    }
+
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const slice = text.slice(firstBrace, lastBrace + 1);
+      try {
+        JSON.parse(slice);
+        return slice;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
+function extractValidJsonFromChoice(choice: any): string {
+  const msg = choice?.message;
+  if (!msg || typeof msg !== 'object') return '';
+
+  const candidates = [
+    extractMessageTextContent(msg.content),
+    extractMessageTextContent(msg.reasoning),
+    extractMessageTextContent(msg.reasoning_content),
+    extractMessageTextContent(msg.reasoning_details),
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    const validJson = tryExtractJsonString(candidate);
+    if (validJson) {
+      return validJson;
+    }
+  }
+
+  return '';
+}
+
+function parseDataUrlToInlineData(dataUrl: string): { mimeType: string; data: string } | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+  if (!match) return null;
+  return {
+    mimeType: match[1].trim() || 'image/jpeg',
+    data: match[2].trim(),
+  };
+}
+
+let geminiThinkingBudgetZeroSupported = true;
+
+function extractValidJsonFromGeminiResponse(jsonBody: any): string {
+  const parts = jsonBody?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+
+  const nonThoughtText = parts
+    .filter((p: any) => p && typeof p.text === 'string' && p.thought !== true)
+    .map((p: any) => p.text)
+    .join('\n')
+    .trim();
+  if (nonThoughtText) {
+    const valid = tryExtractJsonString(nonThoughtText);
+    if (valid) return valid;
+  }
+
+  return '';
+}
+
+function isOpenRouterDailyFreeLimitError(status: number, apiMessage: string): boolean {
+  if (status !== 429) return false;
+  return /free-models-per-day|per[- ]day|daily/i.test(apiMessage);
+}
+
+function combineTtkErrorDetails(geminiNote: string, fallbackNote?: string): string {
+  const parts: string[] = [];
+  if (geminiNote) parts.push(geminiNote);
+  if (fallbackNote && fallbackNote !== geminiNote) {
+    parts.push(`OpenRouter: ${fallbackNote}`);
+  }
+  return parts.join(' | ').trim();
+}
+
+// Server-side TTK parser: Gemini 3.5 Flash Lite primary for photos/scans + automatic OpenRouter :free fallback
+app.post('/api/ttk/parse-file', async (req, res) => {
+  const customHeaderKey = String(req.headers['x-custom-openrouter-key'] || '').trim();
+  const customGeminiHeader = String(req.headers['x-custom-gemini-key'] || '').trim();
+  const customProjectHeader = String(req.headers['x-goog-user-project'] || '').trim();
+  const bodyKey = String(req.body.apiKey || '').trim();
+  const bodyGeminiKey = String(req.body.geminiApiKey || '').trim();
+  const bodyProjectId = String(req.body.geminiProjectId || '').trim();
+
+  const rawProvidedKey = customGeminiHeader || bodyGeminiKey || customHeaderKey || bodyKey;
+  const isProvidedOpenRouter = rawProvidedKey.startsWith('sk-or-');
+
+  const envGeminiKey =
+    process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith('__AIST')
+      ? process.env.GEMINI_API_KEY
+      : '';
+
+  const geminiKey =
+    (!isProvidedOpenRouter && rawProvidedKey ? rawProvidedKey : '') ||
+    DEFAULT_GEMINI_SERVER_KEY ||
+    envGeminiKey;
+
+  const geminiProjectId =
+    customProjectHeader ||
+    bodyProjectId ||
+    process.env.GEMINI_PROJECT_ID ||
+    DEFAULT_GEMINI_PROJECT_ID;
+
+  const openRouterKey =
+    (isProvidedOpenRouter && rawProvidedKey ? rawProvidedKey : '') ||
+    process.env.OPENROUTER_API_KEY ||
+    DEFAULT_OPENROUTER_SERVER_KEY;
+
+  if (!geminiKey && !openRouterKey) {
+    return res.status(400).json({ error: 'NO_KEY' });
+  }
+
+  const { messages, imageUrl, imageUrls, fileText, channel } = req.body;
+  if (!messages && !imageUrl && !Array.isArray(imageUrls) && !fileText) {
+    return res.status(400).json({ error: 'EMPTY_PARTS' });
+  }
+
+  const startedAt = Date.now();
+  const totalBudgetMs = 29000; // Fits strictly inside 30s client timeout
+
+  try {
+    const imgs: string[] = [];
+    if (typeof imageUrl === 'string' && imageUrl.trim()) imgs.push(imageUrl.trim());
+    if (Array.isArray(imageUrls)) {
+      for (const u of imageUrls) {
+        if (typeof u === 'string' && u.trim() && !imgs.includes(u.trim())) {
+          imgs.push(u.trim());
+        }
+      }
+    }
+
+    const isVisionChannel = channel === 'vision' || imgs.length > 0;
+    let textOutput: string | null = null;
+    let lastError: any = null;
+    let geminiErrorNote = '';
+
+    // 1. Primary Channel for photos & scans: Gemini 3.5 Flash Lite with Project ID + x-goog-api-key
+    if (geminiKey && isVisionChannel) {
+      const geminiParts: any[] = [
+        { text: fileText || 'Распознай технологические карты с изображения строго по JSON-схеме.' },
+      ];
+      for (const url of imgs) {
+        const parsed = parseDataUrlToInlineData(url);
+        if (parsed) {
+          geminiParts.push({ inlineData: parsed });
+        }
+      }
+
+      const geminiPhaseDeadline = startedAt + Math.min(18500, totalBudgetMs - 10500);
+      let retries5xxLeft = 2;
+      let useThinkingBudgetZero = geminiThinkingBudgetZeroSupported;
+      let shouldPauseMs = 0;
+
+      while (true) {
+        if (shouldPauseMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, shouldPauseMs));
+          shouldPauseMs = 0;
+        }
+
+        const remainingGeminiMs = geminiPhaseDeadline - Date.now();
+        if (remainingGeminiMs <= 2500) {
+          if (!geminiErrorNote) {
+            geminiErrorNote = 'Gemini [504 Timeout]: недостаточно времени на повтор';
+            lastError = { status: 504, name: 'TimeoutError', message: geminiErrorNote };
+          }
+          break;
+        }
+
+        const generationConfig: Record<string, unknown> = {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+          maxOutputTokens: 8192,
+        };
+        if (useThinkingBudgetZero) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+
+        const attemptTimeoutMs = Math.min(16500, remainingGeminiMs);
+        try {
+          const geminiRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_VISION_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': geminiKey,
+                'x-goog-user-project': geminiProjectId,
+              },
+              body: JSON.stringify({
+                systemInstruction: {
+                  parts: [{ text: TTK_SERVER_SYSTEM_PROMPT }],
+                },
+                contents: [
+                  {
+                    role: 'user',
+                    parts: geminiParts,
+                  },
+                ],
+                generationConfig,
+              }),
+              signal: AbortSignal.timeout(attemptTimeoutMs),
+            }
+          );
+
+          let geminiJson: any = null;
+          try {
+            geminiJson = await geminiRes.json();
+          } catch {
+            geminiJson = null;
+          }
+
+          if (geminiRes.ok) {
+            const extracted = extractValidJsonFromGeminiResponse(geminiJson);
+            if (extracted) {
+              textOutput = extracted;
+              break;
+            }
+            const finishReason = geminiJson?.candidates?.[0]?.finishReason;
+            geminiErrorNote =
+              finishReason === 'MAX_TOKENS'
+                ? 'Модель исчерпала лимит токенов при разборе фото — попробуйте кропнуть область техкарты или повторить'
+                : finishReason
+                ? `Gemini [200]: пустой ответ (${finishReason})`
+                : 'Gemini [200]: пустой или невалидный JSON-ответ';
+            lastError = { status: 502, message: geminiErrorNote };
+            break;
+          }
+
+          const errStatus = geminiJson?.error?.status || '';
+          const rawErrMsg = String(geminiJson?.error?.message || geminiRes.statusText || `HTTP ${geminiRes.status}`).trim();
+          const shortErrMsg = rawErrMsg.length > 150 ? `${rawErrMsg.slice(0, 147)}...` : rawErrMsg;
+          geminiErrorNote = `Gemini [${geminiRes.status}${errStatus ? ` ${errStatus}` : ''}]: ${shortErrMsg}`;
+          lastError = {
+            status: geminiRes.status === 429 || errStatus === 'RESOURCE_EXHAUSTED' ? 429 : geminiRes.status,
+            message: geminiErrorNote,
+          };
+
+          if (geminiRes.status === 400 && useThinkingBudgetZero) {
+            geminiThinkingBudgetZeroSupported = false;
+            useThinkingBudgetZero = false;
+            if (geminiPhaseDeadline - Date.now() > 2500) {
+              console.log('Gemini 400 on thinkingBudget: 0, retrying with maxOutputTokens=8192 without thinkingConfig...');
+              continue;
+            }
+          }
+
+          const isRetryable5xx = [500, 502, 503].includes(geminiRes.status);
+          if (isRetryable5xx && retries5xxLeft > 0 && geminiPhaseDeadline - Date.now() > 3800) {
+            retries5xxLeft--;
+            shouldPauseMs = 1200;
+            console.log(`Gemini ${geminiRes.status}, быстрый повтор через 1.2с (осталось ${retries5xxLeft + 1})...`);
+            continue;
+          }
+
+          console.log('Gemini vision fallback triggered:', geminiErrorNote);
+          break;
+        } catch (gemErr: any) {
+          if (gemErr?.name === 'TimeoutError' || gemErr?.name === 'AbortError') {
+            geminiErrorNote = 'Gemini [504 Timeout]: превышен таймаут ожидания';
+            lastError = { status: 504, name: 'TimeoutError', message: geminiErrorNote };
+            console.log('Gemini vision fallback triggered:', geminiErrorNote);
+            break;
+          }
+          geminiErrorNote = `Gemini [Network]: ${gemErr?.message || 'Ошибка сети при обращении к Gemini'}`;
+          lastError = { status: 502, message: geminiErrorNote };
+          if (retries5xxLeft > 0 && geminiPhaseDeadline - Date.now() > 3800) {
+            retries5xxLeft--;
+            shouldPauseMs = 1200;
+            console.log(`Gemini network error, быстрый повтор через 1.2с...`);
+            continue;
+          }
+          console.log('Gemini vision fallback triggered:', geminiErrorNote);
+          break;
+        }
+      }
+    }
+
+    // 2. Fallback Channel (or text channel): OpenRouter free models inside remaining 30s budget
+    if (!textOutput && openRouterKey) {
+      const modelSequence = isVisionChannel ? VISION_FREE_MODELS : TEXT_FREE_MODELS;
+      const maxAttempts = modelSequence.length;
+      let omitReasoningParam = false;
+      let mergeSystemIntoUser = false;
+
+      const userContent = isVisionChannel
+        ? [
+            { type: 'text', text: fileText || 'Извлеки технологические карты строго по JSON-схеме.' },
+            ...imgs.map((url) => ({ type: 'image_url', image_url: { url } })),
+          ]
+        : fileText || 'Извлеки технологические карты строго по JSON-схеме.';
+
+      const buildMessages = (inlineSystem: boolean) => {
+        if (Array.isArray(messages)) return messages;
+        if (!inlineSystem) {
+          return [
+            { role: 'system', content: TTK_SERVER_SYSTEM_PROMPT },
+            { role: 'user', content: userContent },
+          ];
+        }
+        if (typeof userContent === 'string') {
+          return [{ role: 'user', content: `${TTK_SERVER_SYSTEM_PROMPT}\n\n${userContent}` }];
+        }
+        return [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `${TTK_SERVER_SYSTEM_PROMPT}\n\n${fileText || ''}` },
+              ...imgs.map((url) => ({ type: 'image_url', image_url: { url } })),
+            ],
+          },
+        ];
+      };
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const elapsed = Date.now() - startedAt;
+        const remainingMs = totalBudgetMs - elapsed;
+        if (remainingMs <= 1200) {
+          if (!lastError) {
+            lastError = { status: 504, name: 'TimeoutError', message: 'Модель не ответила за 30 сек' };
+          }
+          break;
+        }
+
+        const modelName = modelSequence[attempt];
+
+        try {
+          if (attempt > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+
+          const timeAfterPause = totalBudgetMs - (Date.now() - startedAt);
+          if (timeAfterPause <= 1000) {
+            lastError = { status: 504, name: 'TimeoutError', message: 'Модель не ответила за 30 сек' };
+            break;
+          }
+
+          const attemptTimeout = Math.min(isVisionChannel ? 11000 : 10000, timeAfterPause);
+
+          const payload: Record<string, unknown> = {
+            model: modelName,
+            messages: buildMessages(mergeSystemIntoUser),
+            max_tokens: 1800,
+            temperature: 0.1,
+          };
+          if (!omitReasoningParam) {
+            payload.reasoning = { effort: 'none', exclude: true };
+          }
+
+          const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${openRouterKey}`,
+              'HTTP-Referer': 'https://chaspik.app',
+              'X-Title': 'ChasPik TTK Import',
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(attemptTimeout),
+          });
+
+          let jsonBody: any = null;
+          try {
+            jsonBody = await response.json();
+          } catch {
+            jsonBody = null;
+          }
+
+          if (response.ok) {
+            const choice = jsonBody?.choices?.[0];
+            const extracted = extractValidJsonFromChoice(choice);
+
+            if (extracted) {
+              textOutput = extracted;
+              break;
+            }
+            lastError = { status: 502, message: `Пустой или некорректный ответ от модели ${modelName}` };
+          } else {
+            const apiErrObj = jsonBody?.error;
+            const apiMessage = String(apiErrObj?.message || `HTTP ${response.status}`);
+            const status = response.status;
+
+            if (status === 401 || status === 403 || /api key|unauthorized/i.test(apiMessage)) {
+              return res.status(400).json({
+                error: 'INVALID_API_KEY',
+                detail: combineTtkErrorDetails(geminiErrorNote, `[${status}] ${apiMessage}`),
+              });
+            }
+
+            if (isOpenRouterDailyFreeLimitError(status, apiMessage)) {
+              return res.status(429).json({
+                error: 'QUOTA_EXCEEDED',
+                detail: `Дневной лимит бесплатных моделей OpenRouter исчерпан (429 free-models-per-day).${geminiErrorNote ? ` Основной канал: ${geminiErrorNote}` : ''}`,
+              });
+            }
+
+            if (status === 400) {
+              omitReasoningParam = true;
+              mergeSystemIntoUser = true;
+            }
+
+            lastError = { status, message: `[${status}] ${apiMessage}` };
+            if (
+              ![400, 404, 408, 429, 500, 502, 503, 504].includes(status) &&
+              !/rate limit|quota|not found|unavailable|bad request|timeout/i.test(apiMessage)
+            ) {
+              break;
+            }
+          }
+        } catch (tryErr: any) {
+          if (tryErr?.name === 'TimeoutError' || tryErr?.name === 'AbortError') {
+            lastError = { status: 504, name: 'TimeoutError', message: `[504 Timeout] ${modelName}` };
+            continue;
+          }
+          lastError = { status: 502, message: tryErr?.message || 'Ошибка сети OpenRouter' };
+        }
+      }
+    }
+
+    if (!textOutput) {
+      const combinedDetail = combineTtkErrorDetails(geminiErrorNote, lastError?.message);
+      if (lastError?.status === 504 || lastError?.name === 'TimeoutError') {
+        return res.status(504).json({
+          error: 'TIMEOUT',
+          detail: combinedDetail || 'Модель не ответила за 30 сек',
+        });
+      }
+      if (lastError?.status === 429) {
+        return res.status(429).json({
+          error: 'QUOTA_EXCEEDED',
+          detail: combinedDetail || lastError.message,
+        });
+      }
+      return res.status(500).json({
+        error: 'API_ERROR',
+        detail: combinedDetail || 'Не удалось получить ответ от ИИ',
+      });
+    }
+
+    return res.json({ success: true, textOutput });
+  } catch (err: any) {
+    console.error('Error in /api/ttk/parse-file:', err);
+    return res.status(500).json({ error: 'NETWORK_ERROR', detail: err.message });
+  }
+});
+
+// Setup Vite middlewares for dev or serve static files in production
+async function startServer() {
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running at http://0.0.0.0:${PORT} with Supabase backend`);
+  });
+}
+
+startServer();
