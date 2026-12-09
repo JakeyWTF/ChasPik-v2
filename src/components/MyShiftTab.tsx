@@ -16,6 +16,7 @@ import { PointPremiumStatus, User } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { useLanguage } from '../contexts/LanguageContext';
 import { TtkBaseView } from './TtkBaseView';
+import { BookingModule } from './booking/BookingModule';
 import { PremiumAccessStub } from './PremiumAccessStub';
 import { fetchPointPremiumStatusFromSupabase } from '../services/supabaseService';
 
@@ -45,6 +46,7 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
   const { t } = useLanguage();
   const [activeFeature, setActiveFeature] = useState<PremiumFeatureItem | null>(null);
   const [showTtkView, setShowTtkView] = useState(false);
+  const [showBookingView, setShowBookingView] = useState(false);
 
   const [premiumStatus, setPremiumStatus] = useState<PointPremiumStatus | null>(null);
   const [isCheckingAccess, setIsCheckingAccess] = useState(true);
@@ -73,6 +75,7 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
         setPremiumStatus(status);
         if (!status.has_access && !isSuperadmin) {
           setShowTtkView(false);
+          setShowBookingView(false);
           setActiveFeature(null);
         }
       } catch (err) {
@@ -238,6 +241,20 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
     return <TtkBaseView currentUser={currentUser} onBack={() => setShowTtkView(false)} />;
   }
 
+  if (showBookingView) {
+    return (
+      <BookingModule
+        currentUser={currentUser}
+        pointCode={
+          (currentUser as (User & { point_code?: string }) | null)?.point_code ||
+          currentUser?.workplace_code ||
+          ''
+        }
+        onBack={() => setShowBookingView(false)}
+      />
+    );
+  }
+
   return (
     <div className="px-4 py-3 pb-24 space-y-4">
       {/* Section Header */}
@@ -279,6 +296,8 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
                 triggerHaptic('light');
                 if (feat.id === 'ttk') {
                   setShowTtkView(true);
+                } else if (feat.id === 'booking') {
+                  setShowBookingView(true);
                 } else {
                   setActiveFeature(feat);
                 }
