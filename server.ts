@@ -20,6 +20,7 @@ import {
   saveTtkBatchToSupabase,
   deleteTtkCardInSupabase,
 } from './src/services/supabaseService.ts';
+import { GoogleGenAI, Type } from '@google/genai';
 import { getCurrencyCode, getCurrencySymbol } from './src/lib/currency.ts';
 import { getLocale, getTranslations, normalizeLanguage, type Language } from './src/lib/i18n.ts';
 
@@ -1163,6 +1164,500 @@ app.post('/api/ttk/parse-file', async (req, res) => {
     console.error('Error in /api/ttk/parse-file:', err);
     return res.status(500).json({ error: 'NETWORK_ERROR', detail: err.message });
   }
+});
+
+const ALLOWED_REVISION_UNITS = ['шт', 'л', 'мл', 'кг', 'г', 'бут', 'уп'] as const;
+
+function normalizeRevisionUnitServer(raw?: unknown, itemName = ''): string {
+  const cleaned =
+    typeof raw === 'string'
+      ? raw.trim().toLowerCase().replace(/\.$/, '')
+      : '';
+  if (cleaned) {
+    if ((ALLOWED_REVISION_UNITS as readonly string[]).includes(cleaned)) return cleaned;
+    if (['шт', 'штук', 'штука', 'штуки', 'ед', 'pcs', 'pc'].includes(cleaned)) return 'шт';
+    if (['л', 'литр', 'литра', 'литров', 'l', 'ltr'].includes(cleaned)) return 'л';
+    if (['мл', 'миллилитр', 'миллилитров', 'ml'].includes(cleaned)) return 'мл';
+    if (['кг', 'килограмм', 'килограмма', 'килограммов', 'kg'].includes(cleaned)) return 'кг';
+    if (['г', 'гр', 'грамм', 'грамма', 'граммов', 'g', 'gr'].includes(cleaned)) return 'г';
+    if (['бут', 'бутылка', 'бутылок', 'бутылки', 'бт', 'btl'].includes(cleaned)) return 'бут';
+    if (['уп', 'упак', 'упаковка', 'упаковок', 'пач', 'пачка', 'кор', 'коробка', 'pack'].includes(cleaned)) {
+      return 'уп';
+    }
+  }
+  const lowerName = itemName.toLowerCase();
+  if (/(виски|вино|водка|ром|джин|текила|ликер|ликёр|коньяк|вермут|шампан|пиво|сидр|тоник|кола|швепс|спрайт|фанта|боржоми|нарзан|биттер|апероль|кампари|мартини|бейлис|егермейстер|просекко)/i.test(lowerName)) {
+    return 'бут';
+  }
+  if (/(сироп|сок|молоко|сливки|морс|вода питьев|масло оливк|масло растит|уксус|соус соев)/i.test(lowerName)) {
+    return /\b(0[.,]\d+|1|1[.,]5|2|5)\s*л\b/i.test(lowerName) ? 'бут' : 'л';
+  }
+  if (/(кофе\s*зерн|зерно|чай\s*лист|лимон|лайм|апельсин|мята|ягод|фрукт|овощ|сыр|творог|масло\s*слив|мука|сахар|соль|специи|мясо|куриц|филе|рыб|лосось|кревет|лед\b|лёд\b|пюре|орех)/i.test(lowerName)) {
+    return 'кг';
+  }
+  if (/(салфет|стакан|трубоч|крышк|перчат|пакет|фольг|пленк|губк|упаков|короб)/i.test(lowerName)) {
+    return 'уп';
+  }
+  return 'шт';
+}
+
+function stripPageNumberFragmentsServer(raw: string): string {
+  return String(raw || '')
+    .replace(/(?:^|\s)(?:стр\.?|страница|лист|page)\s*(?:№|#)?\s*\d+(?:\s*(?:из|\/)\s*\d+)?(?=$|\s)/giu, ' ')
+    .replace(/(?:^|\s)\d+\s+из\s+\d+(?=$|\s)/giu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractCodeAndCleanNameServer(
+  rawName: string,
+  explicitCode?: string
+): { name: string; code?: string } {
+  let name = stripPageNumberFragmentsServer(rawName)
+    .replace(/^[\s\-=*•·.,:;!?/\\|+_~`"'()[\]{}<>]+|[\s\-=*•·.,:;!?/\\|+_~`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  let code =
+    typeof explicitCode === 'string' && explicitCode.trim()
+      ? explicitCode.trim().replace(/^(?:арт\.?|артикул|код|sku|№)\s*[:#-]?\s*/iu, '').trim()
+      : undefined;
+
+  const prefixedCodeMatch = name.match(
+    /^(?:арт\.?|артикул|код|sku|№)\s*[:#-]?\s*([A-Za-zА-ЯЁа-яё0-9][A-Za-zА-ЯЁа-яё0-9._/-]{0,24})\s*[-–—:.)]?\s+(.+)$/iu
+  );
+  if (prefixedCodeMatch) {
+    const candidateCode = prefixedCodeMatch[1].trim();
+    const restName = prefixedCodeMatch[2].trim();
+    if (restName.length >= 2) {
+      if (!code && (candidateCode.length >= 4 || /^0\d+/.test(candidateCode) || /[A-Za-zА-ЯЁа-яё]/.test(candidateCode))) {
+        code = candidateCode;
+      }
+      name = restName;
+    }
+  } else {
+    const leadingNumericCode = name.match(
+      /^(\d{4,14}|0\d{2,12}|[A-ZА-ЯЁ]{1,4}[-_/.]\d{2,10})\s*[-–—:.)]?\s+([А-ЯЁA-Za-z«"].+)$/u
+    );
+    if (leadingNumericCode) {
+      if (!code) code = leadingNumericCode[1].trim();
+      name = leadingNumericCode[2].trim();
+    } else {
+      name = name.replace(/^\d{1,3}[.)]\s+/, '').trim();
+    }
+  }
+
+  name = name
+    .replace(/^[\s\-=*•·.,:;!?/\\|+_~`"'()[\]{}<>]+|[\s\-=*•·.,:;!?/\\|+_~`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return code ? { name, code } : { name };
+}
+
+function isCleanRevisionServerName(name: string): boolean {
+  const cleaned = name
+    .replace(/^[\s\-=*•·.,:;!?/\\|+_~`"'()[\]{}<>]+|[\s\-=*•·.,:;!?/\\|+_~`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 2) return false;
+  if (/[=*|~_\\]/.test(cleaned)) return false;
+  if (/^[-=*_~•·.,:;!?/\\|+()[\]{}<>0-9\s№#]+$/.test(cleaned)) return false;
+  if (/^(?:стр\.?|страница|лист|page)?\s*\d+\s*(?:из|\/)\s*\d+\s*$/iu.test(cleaned)) return false;
+  if (/^(?:стр\.?|страница|лист|page)\s*(?:№|#)?\s*\d+/iu.test(cleaned)) return false;
+  const letters = cleaned.match(/[а-яёa-z]/gi);
+  if (!letters || letters.length < 2) return false;
+  if (!/[аеёиоуыэюяaeiouy]/i.test(cleaned)) return false;
+  if (
+    /(?:^|[\s«"(.,:;№#-])(?:организация|ип|ооо|оао|зао|пао|ао|инн|кпп|огрн|огрнип|бланк\s+инвентаризац\p{L}*|инвентаризационн\p{L}*\s+опис\p{L}*|ведомост\p{L}*|единица\s+измерения|ед\.?\s*изм|наименование|номенклатура|количество|кол-во|остаток|факт|артикул|итого|всего)(?=$|[\s»").:,№#-])/iu.test(
+      cleaned
+    ) &&
+    cleaned.length < 70
+  ) {
+    return false;
+  }
+  if (/^(итого|всего|подпись|дата|бланк|ревизия|инвентаризация|составил|принял|код|артикул)$/iu.test(cleaned)) {
+    return false;
+  }
+  return true;
+}
+
+function parseAiScanItemsPayload(
+  rawText: string
+): Array<{ name: string; code?: string; barcode?: string; unit: string; zone?: string; actualQty?: number }> {
+  const cleaned = tryExtractJsonString(rawText) || rawText.trim();
+  const parsed = JSON.parse(cleaned);
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).items)
+    ? ((parsed as Record<string, unknown>).items as unknown[])
+    : [];
+
+  return arr
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry) => {
+      const rawName = typeof entry.name === 'string' ? entry.name.trim().replace(/\s+/g, ' ') : '';
+      const rawCode = typeof entry.code === 'string' ? entry.code : typeof entry.sku === 'string' ? entry.sku : undefined;
+      const rawBarcode =
+        typeof entry.barcode === 'string' && entry.barcode.trim()
+          ? entry.barcode.trim().slice(0, 32)
+          : undefined;
+      const { name, code } = extractCodeAndCleanNameServer(rawName, rawCode);
+      const unit = normalizeRevisionUnitServer(entry.unit, name);
+      const zone =
+        typeof entry.zone === 'string' && entry.zone.trim()
+          ? entry.zone.trim().replace(/\s+/g, ' ')
+          : undefined;
+      const rawQty = entry.actualQty ?? entry.qty ?? entry.fact;
+      let actualQty: number | undefined;
+      if (typeof rawQty === 'number' && Number.isFinite(rawQty) && rawQty > 0) {
+        actualQty = Math.round(rawQty * 1000) / 1000;
+      } else if (typeof rawQty === 'string' && rawQty.trim()) {
+        const parsedQty = Number(rawQty.trim().replace(',', '.'));
+        if (Number.isFinite(parsedQty) && parsedQty > 0) {
+          actualQty = Math.round(parsedQty * 1000) / 1000;
+        }
+      }
+
+      const item: {
+        name: string;
+        code?: string;
+        barcode?: string;
+        unit: string;
+        zone?: string;
+        actualQty?: number;
+      } = {
+        name,
+        unit,
+      };
+      if (code) item.code = code;
+      if (rawBarcode) item.barcode = rawBarcode;
+      if (zone) item.zone = zone;
+      if (actualQty !== undefined) item.actualQty = actualQty;
+      return item;
+    })
+    .filter((item) => isCleanRevisionServerName(item.name));
+}
+
+// Revision constructor AI parser (dual-channel: Vision photo/PDF scans + Text fallback)
+app.post('/api/ai/scan', async (req, res) => {
+  try {
+    const channel = req.body?.channel === 'text' ? 'text' : 'vision';
+    const rawFileText = typeof req.body?.fileText === 'string' ? req.body.fileText.trim() : '';
+    const rawBase64Input = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+    const rawImageUrls = Array.isArray(req.body?.imageUrls) ? req.body.imageUrls : [];
+
+    const inlineImages: Array<{ mimeType: string; data: string }> = [];
+
+    if (rawBase64Input) {
+      if (rawBase64Input.length > 22_000_000) {
+        return res.status(413).json({
+          error: 'FILE_TOO_LARGE',
+          detail: 'Размер изображения слишком велик. Выберите фото меньшего размера.',
+        });
+      }
+      let cleanBase64 = rawBase64Input;
+      let resolvedMimeType =
+        typeof req.body?.mimeType === 'string' &&
+        /^image\/(jpeg|jpg|png|webp|gif|heic|heif)$/i.test(req.body.mimeType.trim())
+          ? req.body.mimeType.trim().toLowerCase()
+          : 'image/jpeg';
+
+      const dataUrlParsed = parseDataUrlToInlineData(rawBase64Input);
+      if (dataUrlParsed) {
+        cleanBase64 = dataUrlParsed.data;
+        if (/^image\/(jpeg|jpg|png|webp|gif|heic|heif)$/i.test(dataUrlParsed.mimeType)) {
+          resolvedMimeType = dataUrlParsed.mimeType.toLowerCase();
+        }
+      }
+      if (resolvedMimeType === 'image/jpg') {
+        resolvedMimeType = 'image/jpeg';
+      }
+      inlineImages.push({ mimeType: resolvedMimeType, data: cleanBase64 });
+    }
+
+    for (const url of rawImageUrls.slice(0, 3)) {
+      if (typeof url !== 'string' || !url.trim()) continue;
+      if (url.length > 10_000_000) continue;
+      const parsed = parseDataUrlToInlineData(url.trim());
+      if (parsed && /^image\/(jpeg|jpg|png|webp|gif)$/i.test(parsed.mimeType)) {
+        inlineImages.push({
+          mimeType: parsed.mimeType === 'image/jpg' ? 'image/jpeg' : parsed.mimeType.toLowerCase(),
+          data: parsed.data,
+        });
+      }
+    }
+
+    const isVisionChannel = channel === 'vision' || inlineImages.length > 0;
+    if (isVisionChannel && inlineImages.length === 0) {
+      return res.status(400).json({
+        error: 'EMPTY_PARTS',
+        detail: 'Изображение не передано.',
+      });
+    }
+    if (!isVisionChannel && !rawFileText) {
+      return res.status(400).json({
+        error: 'EMPTY_PARTS',
+        detail: 'Текст документа для распознавания пуст.',
+      });
+    }
+    if (rawFileText.length > 40_000) {
+      return res.status(413).json({
+        error: 'FILE_TOO_LARGE',
+        detail: 'Текст документа превышает допустимый размер.',
+      });
+    }
+
+    const knownZones: string[] = Array.isArray(req.body?.knownZones)
+      ? req.body.knownZones
+          .filter((z: unknown): z is string => typeof z === 'string' && z.trim().length > 0)
+          .slice(0, 50)
+          .map((z: string) => z.trim().slice(0, 80))
+      : [];
+
+    const envGeminiKey =
+      process.env.GEMINI_API_KEY &&
+      !process.env.GEMINI_API_KEY.startsWith('__AIST') &&
+      process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+        ? process.env.GEMINI_API_KEY
+        : '';
+
+    const geminiKey = DEFAULT_GEMINI_SERVER_KEY || envGeminiKey;
+    const openRouterKey = process.env.OPENROUTER_API_KEY || DEFAULT_OPENROUTER_SERVER_KEY;
+
+    if (!geminiKey && !openRouterKey) {
+      return res.status(500).json({
+        error: 'INVALID_API_KEY',
+        detail: 'Серверный ключ Gemini/OpenRouter API не настроен.',
+      });
+    }
+
+    const zonesContext =
+      knownZones.length > 0
+        ? `Известные зоны хранения (комнаты): ${knownZones.join(', ')}. Указывай поле zone ТОЛЬКО если зона явно написана в бланке/строке/заголовке секции; если зона не указана — опусти поле zone.`
+        : 'Указывай поле zone ТОЛЬКО если место хранения явно написано в бланке; иначе опусти поле zone.';
+
+    const promptText = `Ты ассистент инвентаризации в баре, кафе и на кухне.
+Извлеки из ${isVisionChannel ? 'фото/скана бланка ревизии' : 'текста/таблицы ревизии'} все реальные товарные позиции (номенклатуру).
+Правила очистки (СТРОГО ОБЯЗАТЕЛЬНЫ):
+1. Запрещено включать в items и в поле name:
+   - нумерацию страниц ("2 из 5", "стр. 1 из 10", "1/3", "страница 2", "лист 1") и строки только из чисел;
+   - шапку и реквизиты документа ("Организация", "ИП ...", "ООО ...", "АО ...", "ИНН", "КПП", "ОГРН", "Бланк инвентаризации", "Инвентаризационная опись", "Ведомость");
+   - заголовки столбцов ("Наименование", "Номенклатура", "Единица измерения", "Ед. изм.", "Код", "Артикул", "Количество", "Остаток", "Факт");
+   - итоговые строки и подписи ("Итого", "Всего", "Подпись", "Дата", "=", "---").
+2. Для каждой товарной позиции верни:
+   - name: ТОЛЬКО чистое наименование товара без порядкового номера, без артикула/кода (например, не "001245 Ром Bacardi", а "Ром Bacardi") и без номера страницы;
+   - code: (необязательно) артикул/код/SKU товара, если он указан в строке или отдельном столбце (не включай его внутрь name);
+   - barcode: (необязательно) штрихкод товара, если он указан в отдельном столбце;
+   - unit: строго одно из ("шт", "л", "мл", "кг", "г", "бут", "уп"). Если единица не написана явно — определи по смыслу товара (алкоголь/напитки в таре -> "бут", разливное/сиропы/молоко -> "л", весовое/сыпучее/фрукты/кофе в зёрнах/лёд -> "кг", расходники/упаковки -> "уп", поштучное -> "шт");
+   - zone: (необязательно) только если в бланке явно указана зона/склад/холодильник;
+   - actualQty: (необязательно, число > 0) заполняй ТОЛЬКО если в строке явно указано фактическое количество/остаток (не придумывай и не подставляй 0).
+${zonesContext}
+Верни СТРОГО JSON по схеме: { "items": [{ "name": "...", "code": "...", "barcode": "...", "unit": "шт" }] }.`;
+
+    const startedAt = Date.now();
+    const totalBudgetMs = isVisionChannel ? 29000 : 24000;
+    let lastError: { status: number; message: string; isTimeout?: boolean } | null = null;
+    let geminiErrorNote = '';
+
+    if (geminiKey) {
+      const ai = new GoogleGenAI({
+        apiKey: geminiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const geminiModels = ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      for (const modelName of geminiModels) {
+        const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+        if (remainingMs <= 3500) {
+          lastError = { status: 504, message: 'Превышен лимит времени Gemini', isTimeout: true };
+          break;
+        }
+
+        const userParts: any[] = [
+          {
+            text: isVisionChannel
+              ? promptText
+              : `${promptText}\n\nИсходный текст документа:\n${rawFileText.slice(0, 15000)}`,
+          },
+        ];
+        if (isVisionChannel) {
+          for (const img of inlineImages) {
+            userParts.push({
+              inlineData: {
+                mimeType: img.mimeType,
+                data: img.data,
+              },
+            });
+          }
+        }
+
+        const attemptTimeout = Math.min(isVisionChannel ? 14000 : 12000, remainingMs - 1000);
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [{ role: 'user', parts: userParts }],
+            config: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+              abortSignal: AbortSignal.timeout(Math.max(3000, attemptTimeout)),
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  items: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        name: { type: Type.STRING },
+                        code: { type: Type.STRING },
+                        barcode: { type: Type.STRING },
+                        unit: { type: Type.STRING },
+                        zone: { type: Type.STRING },
+                        actualQty: { type: Type.NUMBER },
+                      },
+                      required: ['name', 'unit'],
+                    },
+                  },
+                },
+                required: ['items'],
+              },
+            },
+          });
+
+          const rawText = response.text?.trim() || '';
+          if (rawText) {
+            const items = parseAiScanItemsPayload(rawText);
+            return res.json({ success: true, items, provider: `gemini:${modelName}` });
+          }
+          geminiErrorNote = `Gemini (${modelName}): пустой ответ`;
+          lastError = { status: 502, message: geminiErrorNote };
+        } catch (gemErr: any) {
+          const errMsg = String(gemErr?.message || `Ошибка модели ${modelName}`);
+          const isTimeout = gemErr?.name === 'TimeoutError' || gemErr?.name === 'AbortError' || /timeout|aborted/i.test(errMsg);
+          const isQuota = gemErr?.status === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(errMsg);
+          const isAuth = gemErr?.status === 401 || gemErr?.status === 403 || /API key|PERMISSION_DENIED|unauthorized/i.test(errMsg);
+
+          geminiErrorNote = `Gemini [${modelName}]: ${errMsg.slice(0, 160)}`;
+          lastError = {
+            status: isTimeout ? 504 : isQuota ? 429 : isAuth ? 401 : 502,
+            message: geminiErrorNote,
+            isTimeout,
+          };
+          console.warn(`[/api/ai/scan] ${modelName} failed:`, geminiErrorNote);
+          if (isAuth) break;
+        }
+      }
+    }
+
+    // Fallback channel via OpenRouter free models inside remaining budget
+    if (openRouterKey) {
+      const modelSequence = isVisionChannel ? VISION_FREE_MODELS : TEXT_FREE_MODELS;
+      const openRouterUserContent = isVisionChannel
+        ? [
+            { type: 'text', text: promptText },
+            ...inlineImages.map((img) => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+            })),
+          ]
+        : `${promptText}\n\nИсходный текст документа:\n${rawFileText.slice(0, 15000)}`;
+
+      for (const modelName of modelSequence) {
+        const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+        if (remainingMs <= 1800) {
+          lastError = {
+            status: 504,
+            message: combineTtkErrorDetails(geminiErrorNote, 'Превышен общий таймаут ожидания'),
+            isTimeout: true,
+          };
+          break;
+        }
+
+        const attemptTimeout = Math.min(isVisionChannel ? 11000 : 10000, remainingMs - 500);
+        try {
+          const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${openRouterKey}`,
+              'HTTP-Referer': 'https://chaspik.app',
+              'X-Title': 'ChasPik Revision AI Import',
+            },
+            body: JSON.stringify({
+              model: modelName,
+              messages: [{ role: 'user', content: openRouterUserContent }],
+              max_tokens: 2400,
+              temperature: 0.1,
+            }),
+            signal: AbortSignal.timeout(Math.max(2000, attemptTimeout)),
+          });
+
+          const body = await response.json().catch(() => null);
+          if (response.ok) {
+            const extracted = extractValidJsonFromChoice(body?.choices?.[0]);
+            if (extracted) {
+              const items = parseAiScanItemsPayload(extracted);
+              return res.json({ success: true, items, provider: `openrouter:${modelName}` });
+            }
+            lastError = { status: 502, message: `Пустой ответ от OpenRouter (${modelName})` };
+            continue;
+          }
+
+          const apiMessage = String(body?.error?.message || `HTTP ${response.status}`);
+          if (response.status === 401 || response.status === 403 || /api key|unauthorized/i.test(apiMessage)) {
+            return res.status(400).json({
+              error: 'INVALID_API_KEY',
+              detail: combineTtkErrorDetails(geminiErrorNote, apiMessage),
+            });
+          }
+          if (isOpenRouterDailyFreeLimitError(response.status, apiMessage)) {
+            return res.status(429).json({
+              error: 'QUOTA_EXCEEDED',
+              detail: combineTtkErrorDetails(geminiErrorNote, `Лимит OpenRouter 429: ${apiMessage}`),
+            });
+          }
+          lastError = { status: response.status, message: `[${response.status}] ${apiMessage}` };
+        } catch (orErr: any) {
+          const isTimeout = orErr?.name === 'TimeoutError' || orErr?.name === 'AbortError';
+          lastError = {
+            status: isTimeout ? 504 : 502,
+            message: orErr?.message || `Ошибка OpenRouter (${modelName})`,
+            isTimeout,
+          };
+        }
+      }
+    }
+
+    const detail = combineTtkErrorDetails(geminiErrorNote, lastError?.message) || 'Не удалось распознать документ';
+    if (lastError?.isTimeout || lastError?.status === 504) {
+      return res.status(504).json({ error: 'TIMEOUT', detail });
+    }
+    if (lastError?.status === 429) {
+      return res.status(429).json({ error: 'QUOTA_EXCEEDED', detail });
+    }
+    if (lastError?.status === 401 || lastError?.status === 403) {
+      return res.status(400).json({ error: 'INVALID_API_KEY', detail });
+    }
+    return res.status(502).json({ error: 'API_ERROR', detail });
+  } catch (err: any) {
+    console.error('Error in POST /api/ai/scan:', err);
+    return res.status(500).json({
+      error: 'NETWORK_ERROR',
+      detail: err?.message || 'Внутренняя ошибка сервера распознавания.',
+    });
+  }
+});
+
+// Serve PDF.js worker from same-origin without Vite ?url/?import rewrite or cross-origin blob wrapper
+app.get('/api/pdf-worker.mjs', (_req, res) => {
+  const workerPath = path.resolve(__dirname, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs');
+  res.type('application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(workerPath, (err) => {
+    if (err && !res.headersSent) {
+      res.status(404).type('text/plain').send('PDF worker not found');
+    }
+  });
 });
 
 // Setup Vite middlewares for dev or serve static files in production
