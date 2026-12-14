@@ -5,6 +5,7 @@ import {
   CalendarCheck2,
   MessageSquare,
   ArrowLeftRight,
+  PackagePlus,
   Crown,
   ChevronRight,
   Sparkles,
@@ -17,18 +18,23 @@ import { triggerHaptic } from '../lib/telegram';
 import { useLanguage } from '../contexts/LanguageContext';
 import { TtkBaseView } from './TtkBaseView';
 import { BookingModule } from './booking/BookingModule';
+import { TeamChatModule } from './chat/TeamChatModule';
 import { HandoverModule } from './handover/HandoverModule';
+import { OrdersConstructorStubView } from './orders/OrdersConstructorStubView';
 import { RevisionModule } from './revision/RevisionModule';
 import { PremiumAccessStub } from './PremiumAccessStub';
 import { fetchPointPremiumStatusFromSupabase } from '../services/supabaseService';
+import type { PointUnreadSummary } from '../services/unreadIndicatorsService';
 
-type PremiumFeatureId = 'ttk' | 'revisions' | 'booking' | 'chat' | 'handover';
+type PremiumFeatureId = 'ttk' | 'revisions' | 'booking' | 'chat' | 'handover' | 'orders';
 
 interface PremiumFeatureItem {
   id: PremiumFeatureId;
   title: string;
   subtitle: string;
   detail: string;
+  badgeText?: string;
+  badgeStyleClass?: string;
   icon: React.ComponentType<{ className?: string }>;
   iconBgClass: string;
   iconColorClass: string;
@@ -37,12 +43,14 @@ interface PremiumFeatureItem {
 interface MyShiftTabProps {
   currentUser: User | null;
   isSuperadmin?: boolean;
+  unreadSummary?: PointUnreadSummary;
   onUserUpdated?: (user: User) => void;
 }
 
 export const MyShiftTab: React.FC<MyShiftTabProps> = ({
   currentUser,
   isSuperadmin = false,
+  unreadSummary,
   onUserUpdated,
 }) => {
   const { t } = useLanguage();
@@ -51,6 +59,15 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
   const [showBookingView, setShowBookingView] = useState(false);
   const [showRevisionView, setShowRevisionView] = useState(false);
   const [showHandoverView, setShowHandoverView] = useState(false);
+  const [showChatView, setShowChatView] = useState(false);
+  const [showOrdersStubView, setShowOrdersStubView] = useState(false);
+
+  const [returnToChat, setReturnToChat] = useState(false);
+  const [initialTtkId, setInitialTtkId] = useState<string | null>(null);
+  const [initialRevisionId, setInitialRevisionId] = useState<string | null>(null);
+  const [initialHandoverId, setInitialHandoverId] = useState<string | null>(null);
+  const [initialBookingDate, setInitialBookingDate] = useState<string | null>(null);
+  const [initialBookingId, setInitialBookingId] = useState<string | null>(null);
 
   const [premiumStatus, setPremiumStatus] = useState<PointPremiumStatus | null>(null);
   const [isCheckingAccess, setIsCheckingAccess] = useState(true);
@@ -82,6 +99,9 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
           setShowBookingView(false);
           setShowRevisionView(false);
           setShowHandoverView(false);
+          setShowChatView(false);
+          setShowOrdersStubView(false);
+          setReturnToChat(false);
           setActiveFeature(null);
         }
       } catch (err) {
@@ -234,6 +254,18 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
       iconBgClass: 'bg-amber-500/15 border-amber-500/30',
       iconColorClass: 'text-amber-400',
     },
+    {
+      id: 'orders',
+      title: 'Конструктор заявок',
+      subtitle: 'Сбор и оформление заявок по точке',
+      detail: 'Быстрый сбор заявок по позициям и нуждам смены.',
+      badgeText: 'Скоро',
+      badgeStyleClass:
+        'bg-amber-100/90 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-300/80 dark:border-amber-500/30',
+      icon: PackagePlus,
+      iconBgClass: 'bg-violet-500/15 border-violet-500/30',
+      iconColorClass: 'text-violet-400',
+    },
   ];
 
   const pointLabel =
@@ -243,20 +275,80 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
       ? `${currentUser.workplace_name} (${currentUser.workplace_code})`
       : currentUser?.workplace_name || currentUser?.workplace_code || '';
 
+  const resolvedPointCode =
+    (currentUser as (User & { point_code?: string }) | null)?.point_code ||
+    currentUser?.workplace_code ||
+    '';
+
+  const handleBackFromSubView = (closeCurrent: () => void) => {
+    closeCurrent();
+    setInitialTtkId(null);
+    setInitialRevisionId(null);
+    setInitialHandoverId(null);
+    setInitialBookingDate(null);
+    setInitialBookingId(null);
+    if (returnToChat) {
+      setReturnToChat(false);
+      setShowChatView(true);
+    }
+  };
+
+  if (showChatView) {
+    return (
+      <TeamChatModule
+        currentUser={currentUser}
+        pointCode={resolvedPointCode}
+        onBack={() => {
+          setShowChatView(false);
+          setReturnToChat(false);
+        }}
+        onNavigateToTtk={(ttkId) => {
+          setReturnToChat(true);
+          setInitialTtkId(ttkId || null);
+          setShowChatView(false);
+          setShowTtkView(true);
+        }}
+        onNavigateToRevision={(revisionId) => {
+          setReturnToChat(true);
+          setInitialRevisionId(revisionId || null);
+          setShowChatView(false);
+          setShowRevisionView(true);
+        }}
+        onNavigateToHandover={(handoverId) => {
+          setReturnToChat(true);
+          setInitialHandoverId(handoverId || null);
+          setShowChatView(false);
+          setShowHandoverView(true);
+        }}
+        onNavigateToBooking={(date, bookingId) => {
+          setReturnToChat(true);
+          setInitialBookingDate(date || null);
+          setInitialBookingId(bookingId || null);
+          setShowChatView(false);
+          setShowBookingView(true);
+        }}
+      />
+    );
+  }
+
   if (showTtkView) {
-    return <TtkBaseView currentUser={currentUser} onBack={() => setShowTtkView(false)} />;
+    return (
+      <TtkBaseView
+        currentUser={currentUser}
+        initialCardId={initialTtkId}
+        onBack={() => handleBackFromSubView(() => setShowTtkView(false))}
+      />
+    );
   }
 
   if (showBookingView) {
     return (
       <BookingModule
         currentUser={currentUser}
-        pointCode={
-          (currentUser as (User & { point_code?: string }) | null)?.point_code ||
-          currentUser?.workplace_code ||
-          ''
-        }
-        onBack={() => setShowBookingView(false)}
+        pointCode={resolvedPointCode}
+        initialDate={initialBookingDate}
+        initialBookingId={initialBookingId}
+        onBack={() => handleBackFromSubView(() => setShowBookingView(false))}
       />
     );
   }
@@ -265,12 +357,9 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
     return (
       <RevisionModule
         currentUser={currentUser}
-        pointCode={
-          (currentUser as (User & { point_code?: string }) | null)?.point_code ||
-          currentUser?.workplace_code ||
-          ''
-        }
-        onBack={() => setShowRevisionView(false)}
+        pointCode={resolvedPointCode}
+        initialRevisionId={initialRevisionId}
+        onBack={() => handleBackFromSubView(() => setShowRevisionView(false))}
       />
     );
   }
@@ -279,12 +368,19 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
     return (
       <HandoverModule
         currentUser={currentUser}
-        pointCode={
-          (currentUser as (User & { point_code?: string }) | null)?.point_code ||
-          currentUser?.workplace_code ||
-          ''
-        }
-        onBack={() => setShowHandoverView(false)}
+        pointCode={resolvedPointCode}
+        initialHandoverId={initialHandoverId}
+        onBack={() => handleBackFromSubView(() => setShowHandoverView(false))}
+      />
+    );
+  }
+
+  if (showOrdersStubView) {
+    return (
+      <OrdersConstructorStubView
+        currentUser={currentUser}
+        pointCode={resolvedPointCode}
+        onBack={() => setShowOrdersStubView(false)}
       />
     );
   }
@@ -322,20 +418,36 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
       <div className="space-y-2.5">
         {features.map((feat) => {
           const IconComponent = feat.icon;
+          const chatCount = feat.id === 'chat' ? unreadSummary?.chatUnreadCount || 0 : 0;
+          const hasSectionDot =
+            (feat.id === 'handover' && (unreadSummary?.handoverUnreadCount || 0) > 0) ||
+            (feat.id === 'booking' && (unreadSummary?.bookingsUnreadCount || 0) > 0) ||
+            (feat.id === 'ttk' && (unreadSummary?.ttkUnreadCount || 0) > 0);
+
           return (
             <button
               key={feat.id}
               type="button"
               onClick={() => {
                 triggerHaptic('light');
+                setReturnToChat(false);
                 if (feat.id === 'ttk') {
+                  setInitialTtkId(null);
                   setShowTtkView(true);
                 } else if (feat.id === 'revisions') {
+                  setInitialRevisionId(null);
                   setShowRevisionView(true);
                 } else if (feat.id === 'booking') {
+                  setInitialBookingDate(null);
+                  setInitialBookingId(null);
                   setShowBookingView(true);
                 } else if (feat.id === 'handover') {
+                  setInitialHandoverId(null);
                   setShowHandoverView(true);
+                } else if (feat.id === 'chat') {
+                  setShowChatView(true);
+                } else if (feat.id === 'orders') {
+                  setShowOrdersStubView(true);
                 } else {
                   setActiveFeature(feat);
                 }
@@ -344,9 +456,23 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div
-                  className={`w-10 h-10 rounded-xl border flex items-center justify-center flex-shrink-0 ${feat.iconBgClass}`}
+                  className={`relative w-10 h-10 rounded-xl border flex items-center justify-center flex-shrink-0 ${feat.iconBgClass}`}
                 >
                   <IconComponent className={`w-5 h-5 ${feat.iconColorClass}`} />
+                  {hasSectionDot && (
+                    <span
+                      aria-label="Есть новые обновления"
+                      className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-neutral-900"
+                    />
+                  )}
+                  {chatCount > 0 && (
+                    <span
+                      aria-label={`Непрочитанных сообщений: ${chatCount}`}
+                      className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white dark:ring-neutral-900 tabular-nums"
+                    >
+                      {chatCount > 99 ? '99+' : chatCount}
+                    </span>
+                  )}
                 </div>
 
                 <div className="min-w-0 space-y-0.5">
@@ -354,9 +480,17 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
                     <span className="text-sm font-extrabold text-gray-900 dark:text-white leading-snug">
                       {feat.title}
                     </span>
-                    <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-blue-100/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-300/80 dark:border-blue-500/30 flex-shrink-0">
-                      {t.myShift.betaBadge}
+                    <span
+                      className={`text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md border flex-shrink-0 ${
+                        feat.badgeStyleClass ||
+                        'bg-blue-100/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-300/80 dark:border-blue-500/30'
+                      }`}
+                    >
+                      {feat.badgeText || t.myShift.betaBadge}
                     </span>
+                    {hasSectionDot && (
+                      <span className="w-2 h-2 rounded-full bg-rose-500 flex-shrink-0" />
+                    )}
                   </div>
                   <p className="text-xs text-gray-500 dark:text-neutral-400 leading-snug line-clamp-2">
                     {feat.subtitle}
@@ -364,7 +498,14 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
                 </div>
               </div>
 
-              <ChevronRight className="w-4 h-4 text-gray-400 dark:text-neutral-500 group-hover:text-amber-500 dark:group-hover:text-amber-300 flex-shrink-0 transition" />
+              <div className="flex items-center gap-2 flex-shrink-0">
+                {chatCount > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                    {chatCount > 99 ? '99+' : chatCount}
+                  </span>
+                )}
+                <ChevronRight className="w-4 h-4 text-gray-400 dark:text-neutral-500 group-hover:text-amber-500 dark:group-hover:text-amber-300 transition" />
+              </div>
             </button>
           );
         })}

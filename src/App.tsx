@@ -17,6 +17,7 @@ import { SuperadminPanel } from './components/SuperadminPanel';
 import { AddPointModal } from './components/AddPointModal';
 import { PointsManagerModal } from './components/PointsManagerModal';
 import { FactPdfExportModal } from './components/FactPdfExportModal';
+import { usePointUnreadIndicators } from './hooks/usePointUnreadIndicators';
 import {
   fetchUserFromSupabase,
   fetchLinkedAccountsForUser,
@@ -94,6 +95,9 @@ export default function App() {
 
   // Realtime Presence state for online users
   const [onlineUsers, setOnlineUsers] = useState<OnlinePresenceUser[]>([]);
+
+  // Unread & new events indicators across Chat, Handover, Bookings, TTK for active point
+  const { summary: pointUnreadSummary } = usePointUnreadIndicators(currentUser);
 
   // Modals
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
@@ -1502,6 +1506,7 @@ export default function App() {
               key="tab-my-shift-content"
               currentUser={currentUser}
               isSuperadmin={isSuperadmin}
+              unreadSummary={pointUnreadSummary}
               onUserUpdated={(updatedUser) => {
                 setCurrentUser(updatedUser);
                 setLinkedAccounts((prev) =>
@@ -1575,10 +1580,18 @@ export default function App() {
                 : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 font-medium'
             }`}
           >
-            <span className="text-[11px] leading-tight">{t.common.myShiftTab}</span>
-            <span className="text-[9px] leading-none font-bold tracking-wide text-amber-500 dark:text-amber-400">
-              {t.common.premiumBadge}
-            </span>
+            <div className="relative inline-flex flex-col items-center">
+              <span className="text-[11px] leading-tight">{t.common.myShiftTab}</span>
+              <span className="text-[9px] leading-none font-bold tracking-wide text-amber-500 dark:text-amber-400">
+                {t.common.premiumBadge}
+              </span>
+              {pointUnreadSummary.hasAnyUnread && (
+                <span
+                  aria-label="Есть новые события"
+                  className="absolute -top-0.5 -right-2.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-neutral-900"
+                />
+              )}
+            </div>
           </button>
         </nav>
 

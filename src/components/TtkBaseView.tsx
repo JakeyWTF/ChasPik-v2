@@ -39,6 +39,12 @@ import {
   saveTtkBatchToSupabase,
   deleteTtkCardInSupabase,
 } from '../services/supabaseService';
+import {
+  getOrInitSectionLastSeen,
+  isSameTtkAuthor,
+  markSectionSeen,
+  resolveUserPointCode,
+} from '../services/unreadIndicatorsService';
 
 export type TtkFilter = 'all' | TtkCategory;
 export type { TtkCategory, TtkSubcategory, TtkSource, TtkUnit, TtkIngredient, TtkCardItem };
@@ -67,6 +73,7 @@ interface TtkStubInfo {
 
 interface TtkBaseViewProps {
   currentUser: User | null;
+  initialCardId?: string | null;
   onBack: () => void;
 }
 
@@ -322,7 +329,11 @@ async function compressImageToDataUrl(file: File, maxWidth = 400, quality = 0.7)
   });
 }
 
-export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack }) => {
+export const TtkBaseView: React.FC<TtkBaseViewProps> = ({
+  currentUser,
+  initialCardId,
+  onBack,
+}) => {
   const { lang, locale, t } = useLanguage();
 
   const activePointId = String(currentUser?.workplace_id || currentUser?.workplace_code || 'default');
@@ -332,11 +343,15 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
     .replace(/[^A-Z0-9_-]/g, '_');
   const storageKey = `${STORAGE_KEY_PREFIX}${activePointStorageSlug}`;
   const deletedStorageKey = `${DELETED_STORAGE_KEY_PREFIX}${activePointStorageSlug}`;
+  const unreadPointCode = resolveUserPointCode(currentUser) || activePointStorageSlug;
+  const actorAuthorName = (currentUser?.name || currentUser?.username || '').trim();
 
   const [customCards, setCustomCards] = useState<TtkCardItem[]>(() => loadCustomTtkCards(storageKey));
   const [deletedDemoIds, setDeletedDemoIds] = useState<string[]>(() =>
     loadDeletedTtkIds(deletedStorageKey)
   );
+  const entrySeenMsRef = useRef<number>(0);
+  const [dismissedNewIds, setDismissedNewIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState<TtkFilter>('all');
   const [selectedDrinkSubFilter, setSelectedDrinkSubFilter] = useState<TtkDrinkSubFilter>('all_drinks');
@@ -435,9 +450,16 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
     setFormMode('closed');
     setEditingCard(null);
     setShowDeleteConfirm(false);
+    setDismissedNewIds(new Set());
+
+    if (unreadPointCode) {
+      const prevSeenIso = getOrInitSectionLastSeen(unreadPointCode, 'ttk');
+      entrySeenMsRef.current = Date.parse(prevSeenIso) || 0;
+      markSectionSeen(unreadPointCode, 'ttk');
+    }
 
     loadCardsFromDb(false);
-  }, [storageKey, deletedStorageKey, activePointId]);
+  }, [storageKey, deletedStorageKey, activePointId, unreadPointCode]);
 
   useEffect(() => {
     if (!activeStub && !showDeleteConfirm) return;
@@ -497,7 +519,7 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
     }));
 
     // Save to persistent database first; if it throws, TtkImportView catches it and displays error
-    await saveTtkBatchToSupabase(activePointId, newCards);
+    await saveTtkBatchToSupabase(activePointId, newCards, currentUser?.id, actorAuthorName);
 
     const nextCustom = [...newCards, ...customCards];
     setCustomCards(nextCustom);
@@ -507,6 +529,8 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
       console.warn('Could not persist imported TTK cards to localStorage:', storageErr);
     }
 
+    if (unreadPointCode) markSectionSeen(unreadPointCode, 'ttk');
+    setDismissedNewIds((prev) => new Set([...prev, ...newCards.map((c) => c.id)]));
     setShowImportView(false);
     setSelectedCard(null);
     setSelectedFilter('all');
@@ -690,7 +714,7 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
         };
 
         // Persist to Supabase first (requirement: verify persistence)
-        await saveTtkCardToSupabase(activePointId, updatedCard);
+        await saveTtkCardToSupabase(activePointId, updatedCard, currentUser?.id, actorAuthorName);
 
         const existsInCustom = customCards.some((c) => c.id === updatedCard.id);
         const nextCustom = existsInCustom
@@ -704,6 +728,8 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
           console.warn('Could not persist updated TTK card to localStorage:', storageErr);
         }
 
+        if (unreadPointCode) markSectionSeen(unreadPointCode, 'ttk');
+        setDismissedNewIds((prev) => new Set([...prev, updatedCard.id]));
         triggerHaptic('success');
         setSelectedCard(updatedCard);
         setEditingCard(null);
@@ -733,7 +759,7 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
       };
 
       // Persist to Supabase first
-      await saveTtkCardToSupabase(activePointId, newCard);
+      await saveTtkCardToSupabase(activePointId, newCard, currentUser?.id, actorAuthorName);
 
       const nextCustom = [newCard, ...customCards];
       setCustomCards(nextCustom);
@@ -743,6 +769,8 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
         console.warn('Could not persist TTK card to localStorage:', storageErr);
       }
 
+      if (unreadPointCode) markSectionSeen(unreadPointCode, 'ttk');
+      setDismissedNewIds((prev) => new Set([...prev, newCard.id]));
       triggerHaptic('success');
       setFormMode('closed');
       setSelectedFilter('all');
@@ -825,6 +853,25 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
     ...customCards.filter((c) => !deletedIdSet.has(c.id)),
     ...DEMO_TTK_CARDS.filter((demo) => !customCardIds.has(demo.id) && !deletedIdSet.has(demo.id)),
   ];
+
+  const handledInitialCardRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialCardId) {
+      handledInitialCardRef.current = null;
+      return;
+    }
+    if (handledInitialCardRef.current === initialCardId) return;
+    const match = allCards.find((c) => c.id === initialCardId);
+    if (match) {
+      handledInitialCardRef.current = initialCardId;
+      setFormMode('closed');
+      setShowImportView(false);
+      setShowCalculator(false);
+      setSelectedCard(match);
+      setDismissedNewIds((prev) => new Set([...prev, match.id]));
+      if (unreadPointCode) markSectionSeen(unreadPointCode, 'ttk');
+    }
+  }, [initialCardId, allCards]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredCards = allCards.filter((card) => {
@@ -1533,70 +1580,94 @@ export const TtkBaseView: React.FC<TtkBaseViewProps> = ({ currentUser, onBack })
           {/* TTK Cards List */}
           {filteredCards.length > 0 ? (
             <div className="space-y-2.5">
-              {filteredCards.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setSelectedCard(card);
-                  }}
-                  className="w-full text-left p-3.5 rounded-2xl bg-white dark:bg-neutral-900 hover:bg-gray-50 dark:hover:bg-neutral-800/75 active:scale-[0.99] border border-gray-100 dark:border-neutral-800 hover:border-blue-400/50 dark:hover:border-blue-500/40 shadow-sm transition cursor-pointer flex items-center justify-between gap-3 group"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    {card.photoDataUrl ? (
-                      <img
-                        src={card.photoDataUrl}
-                        alt={lang === 'en' ? card.titleEn || card.title : card.title}
-                        className="w-11 h-11 rounded-xl object-cover flex-shrink-0 border border-gray-200 dark:border-neutral-700"
-                      />
-                    ) : (
-                      <div className="w-11 h-11 rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-gray-200/80 dark:border-neutral-700/70 flex items-center justify-center flex-shrink-0">
-                        <BookOpen className="w-4 h-4 text-indigo-400" />
-                      </div>
-                    )}
+              {filteredCards.map((card) => {
+                const createdMs = Date.parse(card.createdAt || '') || 0;
+                const updatedMs = Date.parse(card.updatedAt || card.createdAt || '') || 0;
+                const isUnreadCard =
+                  !dismissedNewIds.has(card.id) &&
+                  !isSameTtkAuthor(card, currentUser) &&
+                  updatedMs > entrySeenMsRef.current;
+                const isUpdatedCard =
+                  isUnreadCard && createdMs > 0 && updatedMs - createdMs > 60000;
 
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-extrabold text-gray-900 dark:text-white leading-snug">
-                          {lang === 'en' ? card.titleEn || card.title : card.title}
-                        </span>
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedCard(card);
+                      setDismissedNewIds((prev) => new Set([...prev, card.id]));
+                      if (unreadPointCode) markSectionSeen(unreadPointCode, 'ttk');
+                    }}
+                    className="w-full text-left p-3.5 rounded-2xl bg-white dark:bg-neutral-900 hover:bg-gray-50 dark:hover:bg-neutral-800/75 active:scale-[0.99] border border-gray-100 dark:border-neutral-800 hover:border-blue-400/50 dark:hover:border-blue-500/40 shadow-sm transition cursor-pointer flex items-center justify-between gap-3 group"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {card.photoDataUrl ? (
+                        <img
+                          src={card.photoDataUrl}
+                          alt={lang === 'en' ? card.titleEn || card.title : card.title}
+                          className="w-11 h-11 rounded-xl object-cover flex-shrink-0 border border-gray-200 dark:border-neutral-700"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-gray-200/80 dark:border-neutral-700/70 flex items-center justify-center flex-shrink-0">
+                          <BookOpen className="w-4 h-4 text-indigo-400" />
+                        </div>
+                      )}
 
-                        {card.source === 'ai' ? (
-                          <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-indigo-100/90 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-300/80 dark:border-indigo-700/60 inline-flex items-center gap-0.5 flex-shrink-0">
-                            <Sparkles className="w-2.5 h-2.5" />
-                            <span>{t.myShift.ttk.sourceAi}</span>
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {isUnreadCard && (
+                            <span
+                              aria-label={isUpdatedCard ? 'Обновлено' : 'Новое'}
+                              className="w-2 h-2 rounded-full bg-rose-500 flex-shrink-0"
+                            />
+                          )}
+                          <span className="text-sm font-extrabold text-gray-900 dark:text-white leading-snug">
+                            {lang === 'en' ? card.titleEn || card.title : card.title}
                           </span>
-                        ) : (
-                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-neutral-300 border border-gray-200 dark:border-neutral-700 flex-shrink-0">
-                            {t.myShift.ttk.sourceManual}
-                          </span>
-                        )}
-                      </div>
+                          {isUnreadCard && (
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-500 dark:text-rose-400 flex-shrink-0">
+                              {isUpdatedCard ? 'Обновлено' : 'Новое'}
+                            </span>
+                          )}
 
-                      <div className="flex items-center gap-2 flex-wrap text-[11px]">
-                        <span
-                          className={`font-bold px-2 py-0.5 rounded-md border ${getCategoryBadgeStyle(
-                            card.category
-                          )}`}
-                        >
-                          {getCategoryLabel(card.category)}
-                        </span>
-                        <span className="text-gray-500 dark:text-neutral-400 font-medium">
-                          {t.myShift.ttk.yieldLabel}{' '}
-                          <strong className="font-mono text-gray-800 dark:text-neutral-200 tabular-nums">
-                            {lang === 'en'
-                              ? card.yieldLabelEn || card.yieldLabel
-                              : card.yieldLabel}
-                          </strong>
-                        </span>
+                          {card.source === 'ai' ? (
+                            <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-indigo-100/90 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-300/80 dark:border-indigo-700/60 inline-flex items-center gap-0.5 flex-shrink-0">
+                              <Sparkles className="w-2.5 h-2.5" />
+                              <span>{t.myShift.ttk.sourceAi}</span>
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-neutral-300 border border-gray-200 dark:border-neutral-700 flex-shrink-0">
+                              {t.myShift.ttk.sourceManual}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                          <span
+                            className={`font-bold px-2 py-0.5 rounded-md border ${getCategoryBadgeStyle(
+                              card.category
+                            )}`}
+                          >
+                            {getCategoryLabel(card.category)}
+                          </span>
+                          <span className="text-gray-500 dark:text-neutral-400 font-medium">
+                            {t.myShift.ttk.yieldLabel}{' '}
+                            <strong className="font-mono text-gray-800 dark:text-neutral-200 tabular-nums">
+                              {lang === 'en'
+                                ? card.yieldLabelEn || card.yieldLabel
+                                : card.yieldLabel}
+                            </strong>
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <ChevronRight className="w-4 h-4 text-gray-400 dark:text-neutral-500 group-hover:text-blue-500 dark:group-hover:text-blue-300 flex-shrink-0 transition" />
-                </button>
-              ))}
+                    <ChevronRight className="w-4 h-4 text-gray-400 dark:text-neutral-500 group-hover:text-blue-500 dark:group-hover:text-blue-300 flex-shrink-0 transition" />
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-gray-100 dark:border-neutral-800 text-center space-y-2.5">

@@ -5,6 +5,7 @@ import { HandoverTaskPriority, ShiftHandoverTask } from '../../types/handover';
 interface HandoverTasksCardProps {
   tasks: ShiftHandoverTask[];
   previousOpenTasks: ShiftHandoverTask[];
+  newTaskIds?: Set<string>;
   onAddTask: (payload: { title: string; priority: HandoverTaskPriority }) => void;
   onToggleTaskCompleted: (taskId: string, nextCompleted: boolean) => void;
   onToggleTaskPriority: (taskId: string, nextPriority: HandoverTaskPriority) => void;
@@ -15,6 +16,7 @@ interface HandoverTasksCardProps {
 export function HandoverTasksCard({
   tasks,
   previousOpenTasks,
+  newTaskIds,
   onAddTask,
   onToggleTaskCompleted,
   onToggleTaskPriority,
@@ -167,6 +169,17 @@ export function HandoverTasksCard({
                     {task.title}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] mt-0.5">
+                    {newTaskIds?.has(task.id) && (
+                      <>
+                        <span className="inline-flex items-center gap-1 text-rose-400 font-bold">
+                          <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                          <span>Новое</span>
+                        </span>
+                        <span className="text-[#484F58]" aria-hidden="true">
+                          ·
+                        </span>
+                      </>
+                    )}
                     <span
                       className={
                         task.priority === 'важно' && !task.is_completed

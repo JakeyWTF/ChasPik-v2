@@ -39,12 +39,14 @@ import { SpreadsheetImportModal } from './modals/SpreadsheetImportModal';
 interface RevisionModuleProps {
   currentUser: User | null;
   pointCode?: string;
+  initialRevisionId?: string | null;
   onBack: () => void;
 }
 
 export const RevisionModule: React.FC<RevisionModuleProps> = ({
   currentUser,
   pointCode,
+  initialRevisionId,
   onBack,
 }) => {
   const resolvedPointCode = normalizeRevisionPointCode(
@@ -167,9 +169,11 @@ export const RevisionModule: React.FC<RevisionModuleProps> = ({
       setBundles(loaded);
       const savedActive = revisionRepository.getActiveRevisionId(resolvedPointCode);
       const resolvedActive =
-        savedActive && loaded.some((b) => b.revision.id === savedActive)
-          ? savedActive
-          : loaded[0]?.revision.id || '';
+        initialRevisionId && loaded.some((b) => b.revision.id === initialRevisionId)
+          ? initialRevisionId
+          : savedActive && loaded.some((b) => b.revision.id === savedActive)
+            ? savedActive
+            : loaded[0]?.revision.id || '';
       setActiveId(resolvedActive);
       if (resolvedActive) {
         revisionRepository.setActiveRevisionId(resolvedPointCode, resolvedActive);
@@ -182,7 +186,7 @@ export const RevisionModule: React.FC<RevisionModuleProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [resolvedPointCode, defaultVenueName, createdByLabel]);
+  }, [resolvedPointCode, defaultVenueName, createdByLabel, initialRevisionId]);
 
   useEffect(() => {
     void loadRevisions();

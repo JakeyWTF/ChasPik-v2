@@ -32,6 +32,10 @@ import {
   normalizeHandoverPointCode,
 } from '../../services/handoverService';
 import { fetchTeamMembersFromSupabase } from '../../services/supabaseService';
+import {
+  getOrInitSectionLastSeen,
+  markSectionSeen,
+} from '../../services/unreadIndicatorsService';
 import type { User } from '../../types';
 import {
   HandoverChecklistCategory,
@@ -48,6 +52,7 @@ import { HandoverTasksCard } from './HandoverTasksCard';
 interface HandoverModuleProps {
   currentUser: User | null;
   pointCode?: string;
+  initialHandoverId?: string | null;
   onBack: () => void;
 }
 
@@ -56,6 +61,7 @@ type HandoverViewMode = 'current' | 'history';
 export const HandoverModule: React.FC<HandoverModuleProps> = ({
   currentUser,
   pointCode,
+  initialHandoverId,
   onBack,
 }) => {
   const resolvedPointCode = normalizeHandoverPointCode(
@@ -93,6 +99,8 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
   const [isCustomTemplate, setIsCustomTemplate] = useState(() =>
     hasCustomPointChecklistTemplate(resolvedPointCode)
   );
+  const entrySeenMsRef = useRef<number>(0);
+  const [ownAddedTaskIds, setOwnAddedTaskIds] = useState<Set<string>>(() => new Set());
 
   const pendingFieldTimersRef = useRef<Map<string, number>>(new Map());
   const pendingFieldPatchesRef = useRef<
@@ -265,10 +273,15 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
       setStorageMode(mode);
       setTeamMembers(members);
       setActiveId((prev) =>
-        prev && loaded.some((b) => b.handover.id === prev)
-          ? prev
-          : loaded[0]?.handover.id || ''
+        initialHandoverId && loaded.some((b) => b.handover.id === initialHandoverId)
+          ? initialHandoverId
+          : prev && loaded.some((b) => b.handover.id === prev)
+            ? prev
+            : loaded[0]?.handover.id || ''
       );
+      if (initialHandoverId && loaded.some((b) => b.handover.id === initialHandoverId)) {
+        setViewMode('current');
+      }
       setIsCustomTemplate(hasCustomPointChecklistTemplate(resolvedPointCode));
     } catch (err) {
       console.error('Failed to load shift handovers:', err);
@@ -278,11 +291,17 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [resolvedPointCode, actorName]);
+  }, [resolvedPointCode, actorName, initialHandoverId]);
 
   useEffect(() => {
+    if (resolvedPointCode) {
+      const prevSeenIso = getOrInitSectionLastSeen(resolvedPointCode, 'handover');
+      entrySeenMsRef.current = Date.parse(prevSeenIso) || 0;
+      markSectionSeen(resolvedPointCode, 'handover');
+    }
+    setOwnAddedTaskIds(new Set());
     void loadAll();
-  }, [loadAll]);
+  }, [loadAll, resolvedPointCode]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -375,6 +394,7 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
       setBundles((prev) => [bundle, ...prev]);
       setActiveId(bundle.handover.id);
       setViewMode('current');
+      markSectionSeen(resolvedPointCode, 'handover');
       triggerHaptic('success');
       showToast(`Создана новая передача смены от ${formatHandoverDateRu(bundle.handover.shift_date)}`);
     } catch (err) {
@@ -408,6 +428,7 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
         ...curr,
         handover: { ...curr.handover, updated_at: updatedAt },
       }));
+      markSectionSeen(resolvedPointCode, 'handover');
       setJustSaved(true);
       triggerHaptic('success');
       showToast(
@@ -469,6 +490,7 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
         });
       }
 
+      markSectionSeen(resolvedPointCode, 'handover');
       triggerHaptic('success');
       showToast(`Смена принята (${acknowledged_by})`);
     } catch (err) {
@@ -601,6 +623,8 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
         payload
       );
       setStorageMode(mode);
+      setOwnAddedTaskIds((prev) => new Set([...prev, task.id]));
+      markSectionSeen(resolvedPointCode, 'handover');
       updateActiveBundle((curr) => ({
         ...curr,
         tasks: [...curr.tasks, task],
@@ -816,9 +840,17 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
                 <h1 className="text-base sm:text-lg font-bold text-[#F0F6FC] tracking-tight leading-tight truncate">
                   Передача смены
                 </h1>
-                <p className="text-xs text-[#8B949E] truncate mt-0.5 tabular-nums">
-                  Смена от {formatHandoverDateRu(handover.shift_date)} ·{' '}
-                  {handover.is_acknowledged ? 'Принята' : 'В работе'}
+                <p className="text-xs text-[#8B949E] truncate mt-0.5 tabular-nums inline-flex items-center gap-1.5">
+                  {!handover.is_acknowledged && (
+                    <span
+                      aria-label="Смена не принята"
+                      className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                    />
+                  )}
+                  <span>
+                    Смена от {formatHandoverDateRu(handover.shift_date)} ·{' '}
+                    {handover.is_acknowledged ? 'Принята' : 'В работе (не принята)'}
+                  </span>
                 </p>
               </div>
             </div>
@@ -999,6 +1031,17 @@ export const HandoverModule: React.FC<HandoverModuleProps> = ({
             <HandoverTasksCard
               tasks={tasks}
               previousOpenTasks={previousOpenTasks}
+              newTaskIds={
+                new Set(
+                  tasks
+                    .filter(
+                      (t) =>
+                        !ownAddedTaskIds.has(t.id) &&
+                        (Date.parse(t.created_at) || 0) > entrySeenMsRef.current
+                    )
+                    .map((t) => t.id)
+                )
+              }
               onAddTask={(payload) => void handleAddTask(payload)}
               onToggleTaskCompleted={(id, next) =>
                 void handleToggleTaskCompleted(id, next)

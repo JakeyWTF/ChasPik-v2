@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -53,6 +53,11 @@ import {
   updateWaitlistStatus,
 } from '../../services/bookingService';
 import { triggerHaptic } from '../../lib/telegram';
+import {
+  getOrInitSectionLastSeen,
+  isSameActorName,
+  markSectionSeen,
+} from '../../services/unreadIndicatorsService';
 import { CalendarBookingsView } from './CalendarBookingsView';
 import { FloorPlanView } from './FloorPlanView';
 import { TimelineView } from './TimelineView';
@@ -78,12 +83,16 @@ type BookingTab = 'calendar' | 'floor' | 'timeline' | 'guests' | 'settings';
 interface BookingModuleProps {
   currentUser: User | null;
   pointCode?: string;
+  initialDate?: string | null;
+  initialBookingId?: string | null;
   onBack: () => void;
 }
 
 export const BookingModule: React.FC<BookingModuleProps> = ({
   currentUser,
   pointCode,
+  initialDate,
+  initialBookingId,
   onBack,
 }) => {
   const resolvedPointCode = String(
@@ -97,7 +106,11 @@ export const BookingModule: React.FC<BookingModuleProps> = ({
     .toUpperCase();
 
   const [activeTab, setActiveTab] = useState<BookingTab>('calendar');
-  const [selectedDate, setSelectedDate] = useState<string>(getTodayDateStr);
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)
+      ? initialDate
+      : getTodayDateStr()
+  );
   const [selectedTime, setSelectedTime] = useState<string>('19:30');
 
   const [settings, setSettings] = useState<BookingSettings | null>(null);
@@ -122,6 +135,9 @@ export const BookingModule: React.FC<BookingModuleProps> = ({
   const [modalPrefillTime, setModalPrefillTime] = useState<string | undefined>();
   const [modalPrefillGuest, setModalPrefillGuest] = useState<BookingGuestProfile | null>(null);
 
+  const entrySeenMsRef = useRef<number>(0);
+  const [dismissedBookingIds, setDismissedBookingIds] = useState<Set<string>>(() => new Set());
+
   const selectedMonth = selectedDate.slice(0, 7);
 
   const openHour = settings?.open_hour ?? DEFAULT_BOOKING_OPEN_HOUR;
@@ -137,11 +153,15 @@ export const BookingModule: React.FC<BookingModuleProps> = ({
     setPointBookingsHistory([]);
     setInspectedTable(null);
     setInspectedBooking(null);
+    setDismissedBookingIds(new Set());
     if (!resolvedPointCode) {
       setSavedGuestProfiles([]);
       setLoading(false);
       return;
     }
+    const prevSeenIso = getOrInitSectionLastSeen(resolvedPointCode, 'bookings');
+    entrySeenMsRef.current = Date.parse(prevSeenIso) || 0;
+    markSectionSeen(resolvedPointCode, 'bookings');
     setLoading(true);
     setSavedGuestProfiles(loadSavedBookingGuests(resolvedPointCode));
   }, [resolvedPointCode]);
@@ -202,6 +222,35 @@ export const BookingModule: React.FC<BookingModuleProps> = ({
       setSelectedTime(getCurrentRoundedTime(settings.open_hour, settings.close_hour));
     }
   }, [settings?.open_hour, settings?.close_hour]);
+
+  const handledInitialBookingRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+      setSelectedDate(initialDate);
+    }
+  }, [initialDate]);
+
+  useEffect(() => {
+    if (!initialBookingId) {
+      handledInitialBookingRef.current = null;
+      return;
+    }
+    if (handledInitialBookingRef.current === initialBookingId) return;
+    const match =
+      bookingsForDate.find((b) => b.id === initialBookingId) ||
+      monthBookings.find((b) => b.id === initialBookingId) ||
+      pointBookingsHistory.find((b) => b.id === initialBookingId);
+    if (match) {
+      handledInitialBookingRef.current = initialBookingId;
+      if (match.date && match.date !== selectedDate) {
+        setSelectedDate(match.date);
+      }
+      setInspectedBooking(match);
+      setInspectedTable(tables.find((t) => t.id === match.table_id) || null);
+      setDismissedBookingIds((prev) => new Set([...prev, match.id]));
+      if (resolvedPointCode) markSectionSeen(resolvedPointCode, 'bookings');
+    }
+  }, [initialBookingId, bookingsForDate, monthBookings, pointBookingsHistory, tables, selectedDate]);
 
   const guests = useMemo(
     () =>
@@ -289,6 +338,10 @@ export const BookingModule: React.FC<BookingModuleProps> = ({
       });
     }
     triggerHaptic('success');
+    if (payload.id) {
+      setDismissedBookingIds((prev) => new Set([...prev, payload.id!]));
+    }
+    markSectionSeen(resolvedPointCode, 'bookings');
     if (payload.date !== selectedDate) {
       setSelectedDate(payload.date);
     } else {
@@ -301,6 +354,8 @@ export const BookingModule: React.FC<BookingModuleProps> = ({
     try {
       setErrorMsg(null);
       await updateBookingStatus(resolvedPointCode, bookingId, status);
+      setDismissedBookingIds((prev) => new Set([...prev, bookingId]));
+      markSectionSeen(resolvedPointCode, 'bookings');
       triggerHaptic('success');
       await refreshBookingsAndWaitlist();
     } catch (err: any) {
@@ -729,10 +784,24 @@ export const BookingModule: React.FC<BookingModuleProps> = ({
                 selectedTime={selectedTime}
                 openHour={openHour}
                 closeHour={closeHour}
+                unreadBookingIds={
+                  new Set(
+                    [...bookingsForDate, ...monthBookings]
+                      .filter((b) => {
+                        if (dismissedBookingIds.has(b.id)) return false;
+                        if (isSameActorName(b.created_by, currentUser)) return false;
+                        const ts = Date.parse(b.updated_at || b.created_at || '') || 0;
+                        return ts > entrySeenMsRef.current;
+                      })
+                      .map((b) => b.id)
+                  )
+                }
                 onSelectDate={setSelectedDate}
                 onSelectBooking={(b) => {
                   setInspectedBooking(b);
                   setInspectedTable(tables.find((t) => t.id === b.table_id) || null);
+                  setDismissedBookingIds((prev) => new Set([...prev, b.id]));
+                  if (resolvedPointCode) markSectionSeen(resolvedPointCode, 'bookings');
                 }}
                 onStatusChange={handleStatusChange}
                 onDeleteBooking={handleDeleteBooking}

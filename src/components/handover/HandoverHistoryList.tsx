@@ -67,7 +67,8 @@ export function HandoverHistoryList({
                       <span>Принята</span>
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-400">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-400">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
                       <Clock className="w-3.5 h-3.5 shrink-0" />
                       <span>Ожидает приёма</span>
                     </span>

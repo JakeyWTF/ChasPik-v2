@@ -40,6 +40,7 @@ interface CalendarBookingsViewProps {
   selectedTime: string;
   openHour: number;
   closeHour: number;
+  unreadBookingIds?: Set<string>;
   onSelectDate: (dateStr: string) => void;
   onSelectBooking: (booking: Booking) => void;
   onStatusChange: (bookingId: string, status: BookingStatus) => Promise<void>;
@@ -80,6 +81,7 @@ export const CalendarBookingsView: React.FC<CalendarBookingsViewProps> = ({
   selectedTime,
   openHour,
   closeHour,
+  unreadBookingIds,
   onSelectDate,
   onSelectBooking,
   onStatusChange,
@@ -730,8 +732,21 @@ export const CalendarBookingsView: React.FC<CalendarBookingsViewProps> = ({
                       <span className="text-[10px] text-white/70 mt-0.5">{b.party_size} г.</span>
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-bold text-[#F4F4F6] truncate">
-                        {b.guest_name}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {unreadBookingIds?.has(b.id) && (
+                          <span
+                            aria-label="Новая или обновлённая бронь"
+                            className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                          />
+                        )}
+                        <span className="text-sm font-bold text-[#F4F4F6] truncate">
+                          {b.guest_name}
+                        </span>
+                        {unreadBookingIds?.has(b.id) && (
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-400 shrink-0">
+                            Новое
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-[#989CA6] font-mono truncate">
                         {b.start_time}–
