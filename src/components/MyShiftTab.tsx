@@ -17,6 +17,7 @@ import { triggerHaptic } from '../lib/telegram';
 import { useLanguage } from '../contexts/LanguageContext';
 import { TtkBaseView } from './TtkBaseView';
 import { BookingModule } from './booking/BookingModule';
+import { HandoverModule } from './handover/HandoverModule';
 import { RevisionModule } from './revision/RevisionModule';
 import { PremiumAccessStub } from './PremiumAccessStub';
 import { fetchPointPremiumStatusFromSupabase } from '../services/supabaseService';
@@ -49,6 +50,7 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
   const [showTtkView, setShowTtkView] = useState(false);
   const [showBookingView, setShowBookingView] = useState(false);
   const [showRevisionView, setShowRevisionView] = useState(false);
+  const [showHandoverView, setShowHandoverView] = useState(false);
 
   const [premiumStatus, setPremiumStatus] = useState<PointPremiumStatus | null>(null);
   const [isCheckingAccess, setIsCheckingAccess] = useState(true);
@@ -79,6 +81,7 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
           setShowTtkView(false);
           setShowBookingView(false);
           setShowRevisionView(false);
+          setShowHandoverView(false);
           setActiveFeature(null);
         }
       } catch (err) {
@@ -272,6 +275,20 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
     );
   }
 
+  if (showHandoverView) {
+    return (
+      <HandoverModule
+        currentUser={currentUser}
+        pointCode={
+          (currentUser as (User & { point_code?: string }) | null)?.point_code ||
+          currentUser?.workplace_code ||
+          ''
+        }
+        onBack={() => setShowHandoverView(false)}
+      />
+    );
+  }
+
   return (
     <div className="px-4 py-3 pb-24 space-y-4">
       {/* Section Header */}
@@ -317,6 +334,8 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
                   setShowRevisionView(true);
                 } else if (feat.id === 'booking') {
                   setShowBookingView(true);
+                } else if (feat.id === 'handover') {
+                  setShowHandoverView(true);
                 } else {
                   setActiveFeature(feat);
                 }
