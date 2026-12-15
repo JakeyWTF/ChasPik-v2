@@ -20,7 +20,7 @@ import { TtkBaseView } from './TtkBaseView';
 import { BookingModule } from './booking/BookingModule';
 import { TeamChatModule } from './chat/TeamChatModule';
 import { HandoverModule } from './handover/HandoverModule';
-import { OrdersConstructorStubView } from './orders/OrdersConstructorStubView';
+import { OrdersConstructorModule } from './orders/OrdersConstructorModule';
 import { RevisionModule } from './revision/RevisionModule';
 import { PremiumAccessStub } from './PremiumAccessStub';
 import { fetchPointPremiumStatusFromSupabase } from '../services/supabaseService';
@@ -258,10 +258,7 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
       id: 'orders',
       title: 'Конструктор заявок',
       subtitle: 'Сбор и оформление заявок по точке',
-      detail: 'Быстрый сбор заявок по позициям и нуждам смены.',
-      badgeText: 'Скоро',
-      badgeStyleClass:
-        'bg-amber-100/90 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-300/80 dark:border-amber-500/30',
+      detail: 'Быстрый сбор заявок по позициям бара и кухни с расчетом и экспортом в PDF.',
       icon: PackagePlus,
       iconBgClass: 'bg-violet-500/15 border-violet-500/30',
       iconColorClass: 'text-violet-400',
@@ -377,9 +374,10 @@ export const MyShiftTab: React.FC<MyShiftTabProps> = ({
 
   if (showOrdersStubView) {
     return (
-      <OrdersConstructorStubView
+      <OrdersConstructorModule
         currentUser={currentUser}
         pointCode={resolvedPointCode}
+        hasPremiumAccess={hasEffectiveAccess}
         onBack={() => setShowOrdersStubView(false)}
       />
     );
