@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { ChevronLeft, ChevronRight, Plus, Check } from 'lucide-react';
 import { Shift, PlannedShift, User, LinkedPointAccount } from '../types';
 import { triggerHaptic } from '../lib/telegram';
@@ -47,44 +47,53 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
   const prevMonthDays = new Date(year, month, 0).getDate();
 
   // Collect all valid IDs / usernames belonging to the current user across all linked points
-  const myIdentifiers = new Set<string>();
-  if (currentUser?.id) myIdentifiers.add(currentUser.id);
-  if (currentUser?.username) myIdentifiers.add(currentUser.username.toLowerCase());
-  if (currentUser?.name) myIdentifiers.add(currentUser.name.toLowerCase());
-  linkedAccounts.forEach((acc) => {
-    if (acc.user.id) myIdentifiers.add(acc.user.id);
-    if (acc.user.username) myIdentifiers.add(acc.user.username.toLowerCase());
-    if (acc.user.name) myIdentifiers.add(acc.user.name.toLowerCase());
-  });
+  const myIdentifiers = useMemo(() => {
+    const ids = new Set<string>();
+    if (currentUser?.id) ids.add(currentUser.id);
+    if (currentUser?.username) ids.add(currentUser.username.toLowerCase());
+    if (currentUser?.name) ids.add(currentUser.name.toLowerCase());
+    linkedAccounts.forEach((acc) => {
+      if (acc.user.id) ids.add(acc.user.id);
+      if (acc.user.username) ids.add(acc.user.username.toLowerCase());
+      if (acc.user.name) ids.add(acc.user.name.toLowerCase());
+    });
+    return ids;
+  }, [currentUser?.id, currentUser?.username, currentUser?.name, linkedAccounts]);
 
   // Group ACTUAL shifts by date (supports multiple points on the same date)
-  const actualShiftsByDate = new Map<string, Shift[]>();
-  shifts.forEach((s) => {
-    const arr = actualShiftsByDate.get(s.date) || [];
-    arr.push(s);
-    actualShiftsByDate.set(s.date, arr);
-  });
+  const actualShiftsByDate = useMemo(() => {
+    const map = new Map<string, Shift[]>();
+    shifts.forEach((s) => {
+      const arr = map.get(s.date) || [];
+      arr.push(s);
+      map.set(s.date, arr);
+    });
+    return map;
+  }, [shifts]);
 
   // Group user's (or all point employees' in superadmin mode) PLANNED shifts by date
-  const plannedShiftsByDate = new Map<string, PlannedShift[]>();
-  plannedShifts.forEach((ps) => {
-    if (ps.is_confirmed_fact) return;
-    if (isSuperadmin) {
-      const arr = plannedShiftsByDate.get(ps.date) || [];
-      arr.push(ps);
-      plannedShiftsByDate.set(ps.date, arr);
-      return;
-    }
-    const isMine =
-      myIdentifiers.has(ps.user_id) ||
-      (ps.user_id && myIdentifiers.has(ps.user_id.toLowerCase())) ||
-      (ps.user_name && myIdentifiers.has(ps.user_name.toLowerCase()));
-    if (isMine) {
-      const arr = plannedShiftsByDate.get(ps.date) || [];
-      arr.push(ps);
-      plannedShiftsByDate.set(ps.date, arr);
-    }
-  });
+  const plannedShiftsByDate = useMemo(() => {
+    const map = new Map<string, PlannedShift[]>();
+    plannedShifts.forEach((ps) => {
+      if (ps.is_confirmed_fact) return;
+      if (isSuperadmin) {
+        const arr = map.get(ps.date) || [];
+        arr.push(ps);
+        map.set(ps.date, arr);
+        return;
+      }
+      const isMine =
+        myIdentifiers.has(ps.user_id) ||
+        (ps.user_id && myIdentifiers.has(ps.user_id.toLowerCase())) ||
+        (ps.user_name && myIdentifiers.has(ps.user_name.toLowerCase()));
+      if (isMine) {
+        const arr = map.get(ps.date) || [];
+        arr.push(ps);
+        map.set(ps.date, arr);
+      }
+    });
+    return map;
+  }, [plannedShifts, isSuperadmin, myIdentifiers]);
 
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -97,52 +106,55 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
     plannedShifts: PlannedShift[];
   }
 
-  const cells: DayCell[] = [];
+  const cells = useMemo(() => {
+    const result: DayCell[] = [];
+    const toLocalDateStr = (y: number, m: number, d: number) => {
+      const target = new Date(y, m, d);
+      const targetY = target.getFullYear();
+      const targetM = String(target.getMonth() + 1).padStart(2, '0');
+      const targetD = String(target.getDate()).padStart(2, '0');
+      return `${targetY}-${targetM}-${targetD}`;
+    };
 
-  const toLocalDateStr = (y: number, m: number, d: number) => {
-    const target = new Date(y, m, d);
-    const targetY = target.getFullYear();
-    const targetM = String(target.getMonth() + 1).padStart(2, '0');
-    const targetD = String(target.getDate()).padStart(2, '0');
-    return `${targetY}-${targetM}-${targetD}`;
-  };
-
-  for (let i = startDayOfWeek - 1; i >= 0; i--) {
-    const dayNum = prevMonthDays - i;
-    const dateStr = toLocalDateStr(year, month - 1, dayNum);
-    cells.push({
-      dayNum,
-      isCurrentMonth: false,
-      dateStr,
-      actualShifts: actualShiftsByDate.get(dateStr) || [],
-      plannedShifts: plannedShiftsByDate.get(dateStr) || [],
-    });
-  }
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    const dateStr = toLocalDateStr(year, month, d);
-    cells.push({
-      dayNum: d,
-      isCurrentMonth: true,
-      dateStr,
-      actualShifts: actualShiftsByDate.get(dateStr) || [],
-      plannedShifts: plannedShiftsByDate.get(dateStr) || [],
-    });
-  }
-
-  const remainingCells = 7 - (cells.length % 7);
-  if (remainingCells < 7) {
-    for (let d = 1; d <= remainingCells; d++) {
-      const dateStr = toLocalDateStr(year, month + 1, d);
-      cells.push({
-        dayNum: d,
+    for (let i = startDayOfWeek - 1; i >= 0; i--) {
+      const dayNum = prevMonthDays - i;
+      const dateStr = toLocalDateStr(year, month - 1, dayNum);
+      result.push({
+        dayNum,
         isCurrentMonth: false,
         dateStr,
         actualShifts: actualShiftsByDate.get(dateStr) || [],
         plannedShifts: plannedShiftsByDate.get(dateStr) || [],
       });
     }
-  }
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateStr = toLocalDateStr(year, month, d);
+      result.push({
+        dayNum: d,
+        isCurrentMonth: true,
+        dateStr,
+        actualShifts: actualShiftsByDate.get(dateStr) || [],
+        plannedShifts: plannedShiftsByDate.get(dateStr) || [],
+      });
+    }
+
+    const remainingCells = 7 - (result.length % 7);
+    if (remainingCells < 7) {
+      for (let d = 1; d <= remainingCells; d++) {
+        const dateStr = toLocalDateStr(year, month + 1, d);
+        result.push({
+          dayNum: d,
+          isCurrentMonth: false,
+          dateStr,
+          actualShifts: actualShiftsByDate.get(dateStr) || [],
+          plannedShifts: plannedShiftsByDate.get(dateStr) || [],
+        });
+      }
+    }
+
+    return result;
+  }, [year, month, startDayOfWeek, prevMonthDays, daysInMonth, actualShiftsByDate, plannedShiftsByDate]);
 
   const handleDayClick = (cell: DayCell) => {
     triggerHaptic('light');

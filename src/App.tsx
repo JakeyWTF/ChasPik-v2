@@ -332,9 +332,32 @@ export default function App() {
     }
   }, []);
 
-  // Fetch shifts & notes data for active Team point
+  // Fetch shifts & notes data for active Team point with instant cache-first rendering
   const fetchShiftsData = useCallback(async (month: string, user: User | null) => {
     if (!user?.workplace_code) return;
+    const pointCode = user.workplace_code.toUpperCase();
+    const cacheKeyShifts = `chaspik_cache_shifts_${pointCode}_${month}`;
+    const cacheKeyStats = `chaspik_cache_stats_${pointCode}_${month}`;
+
+    // Instant UI & Cached Data First
+    try {
+      const cachedShifts = localStorage.getItem(cacheKeyShifts);
+      const cachedStats = localStorage.getItem(cacheKeyStats);
+      if (cachedShifts && cachedStats) {
+        const parsedShifts = JSON.parse(cachedShifts);
+        const parsedStats = JSON.parse(cachedStats);
+        setMyShifts(parsedShifts.myShifts || []);
+        setAllPointShifts(parsedShifts.allShifts || []);
+        setStats(parsedStats.stats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+        setAllPointStats(parsedStats.allPointStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+        setPlannedShifts(parsedShifts.plannedShifts || []);
+        setPlanStats(parsedStats.planStats || { plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
+      }
+    } catch (e) {
+      // Ignore cache error
+    }
+
+    // Fetch fresh data in background
     try {
       const [res, notes] = await Promise.all([
         fetchShiftsFromSupabase({
@@ -351,21 +374,38 @@ export default function App() {
           return null;
         }),
       ]);
-      setMyShifts(res.myShifts || []);
-      setAllPointShifts(res.allShifts || []);
-      setStats(res.stats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
-      setAllPointStats(res.allPointStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
-      setPlannedShifts(res.plannedShifts || []);
-      setPlanStats(res.planStats || { plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
+
+      const newData = {
+        myShifts: res.myShifts || [],
+        allShifts: res.allShifts || [],
+        plannedShifts: res.plannedShifts || [],
+      };
+      const newStats = {
+        stats: res.stats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 },
+        allPointStats: res.allPointStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 },
+        planStats: res.planStats || { plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 },
+      };
+
+      setMyShifts(newData.myShifts);
+      setAllPointShifts(newData.allShifts);
+      setStats(newStats.stats);
+      setAllPointStats(newStats.allPointStats);
+      setPlannedShifts(newData.plannedShifts);
+      setPlanStats(newStats.planStats);
       if (notes !== null) {
         setTeamNotes(notes);
       }
+
+      try {
+        localStorage.setItem(cacheKeyShifts, JSON.stringify(newData));
+        localStorage.setItem(cacheKeyStats, JSON.stringify(newStats));
+      } catch (e) {}
     } catch (err) {
       console.warn('Supabase error fetching shifts:', err);
     }
   }, []);
 
-  // Fetch aggregated factual shifts & own planned shifts across ALL linked points
+  // Fetch aggregated factual shifts & own planned shifts across ALL linked points with instant cache-first rendering
   const fetchCalendarShiftsData = useCallback(
     async (month: string, accounts: LinkedPointAccount[], fallbackUser: User | null) => {
       if (isSuperadmin) return;
@@ -393,15 +433,39 @@ export default function App() {
         return;
       }
 
+      const cacheKeyCal = `chaspik_cache_cal_${month}_${targetAccounts.map((a) => a.workplace.code).join('_')}`;
+
+      // Instant UI & Cached Data First
+      try {
+        const cachedCal = localStorage.getItem(cacheKeyCal);
+        if (cachedCal) {
+          const parsed = JSON.parse(cachedCal);
+          setAllMyShifts(parsed.allMyShifts || []);
+          setAllMyPlannedShifts(parsed.allMyPlannedShifts || []);
+          setMultiPointStats(parsed.totalStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+          setStatsByPoint(parsed.statsByPoint || {});
+        }
+      } catch (e) {}
+
       try {
         const res = await fetchMultiPointCalendarShiftsFromSupabase({
           accounts: targetAccounts,
           month,
         });
-        setAllMyShifts(res.allMyShifts || []);
-        setAllMyPlannedShifts(res.allMyPlannedShifts || []);
-        setMultiPointStats(res.totalStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
-        setStatsByPoint(res.statsByPoint || {});
+        const calData = {
+          allMyShifts: res.allMyShifts || [],
+          allMyPlannedShifts: res.allMyPlannedShifts || [],
+          totalStats: res.totalStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 },
+          statsByPoint: res.statsByPoint || {},
+        };
+        setAllMyShifts(calData.allMyShifts);
+        setAllMyPlannedShifts(calData.allMyPlannedShifts);
+        setMultiPointStats(calData.totalStats);
+        setStatsByPoint(calData.statsByPoint);
+
+        try {
+          localStorage.setItem(cacheKeyCal, JSON.stringify(calData));
+        } catch (e) {}
       } catch (err) {
         console.warn('Supabase error fetching multi-point calendar shifts:', err);
       }
