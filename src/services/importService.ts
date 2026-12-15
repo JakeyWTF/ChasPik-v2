@@ -25,15 +25,15 @@ type PdfJsModule = typeof import('pdfjs-dist');
 let pdfJsModulePromise: Promise<PdfJsModule> | null = null;
 
 function buildPdfWorkerUrls(version: string): string[] {
+  const safeVersion = encodeURIComponent(version || '3.11.174');
   const sameOriginUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/pdf-worker.mjs`
       : '/api/pdf-worker.mjs';
-  const safeVersion = encodeURIComponent(version || '6.5.438');
   return [
-    sameOriginUrl,
     `https://cdn.jsdelivr.net/npm/pdfjs-dist@${safeVersion}/build/pdf.worker.min.mjs`,
-    `https://unpkg.com/pdfjs-dist/${safeVersion}/build/pdf.worker.min.mjs`,
+    `https://unpkg.com/pdfjs-dist@${safeVersion}/build/pdf.worker.min.mjs`,
+    sameOriginUrl,
   ];
 }
 
