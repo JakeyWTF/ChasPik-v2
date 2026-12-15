@@ -294,3 +294,200 @@ export async function generateFactShiftsPdf(params: GenerateFactPdfParams): Prom
 
   doc.save(fileName);
 }
+
+export interface GenerateOrderPdfParams {
+  pointLabel: string;
+  pointCode: string;
+  activeTab: 'all' | 'bar' | 'kitchen';
+  items: Array<{
+    name: string;
+    section: 'bar' | 'kitchen';
+    qty: number;
+    unit: string;
+    source: 'ttk' | 'manual';
+    ttkSources?: string[];
+    comment?: string;
+  }>;
+}
+
+export async function generateOrderPdf(params: GenerateOrderPdfParams): Promise<void> {
+  const { pointLabel, pointCode, activeTab, items } = params;
+  const activeItems = items.filter((i) => i.qty > 0);
+
+  if (activeItems.length === 0) {
+    alert('В заявке не выбрано ни одной позиции с количеством больше 0. Укажите количество перед выгрузкой в PDF.');
+    return;
+  }
+
+  const fontStack = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
+  const PAGE_W = 1654;
+  const PAGE_H = 2339;
+  const MARGIN_X = 110;
+  const MARGIN_TOP = 110;
+  const MARGIN_BOTTOM = 110;
+  const CONTENT_W = PAGE_W - MARGIN_X * 2;
+
+  const createPageCanvas = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = PAGE_W;
+    canvas.height = PAGE_H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Failed to create canvas context');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+    ctx.textBaseline = 'middle';
+    return { canvas, ctx };
+  };
+
+  const pages: HTMLCanvasElement[] = [];
+  let current = createPageCanvas();
+  pages.push(current.canvas);
+
+  let y = MARGIN_TOP;
+
+  // Title
+  current.ctx.fillStyle = '#0f172a';
+  current.ctx.textAlign = 'left';
+  current.ctx.font = `800 36px ${fontStack}`;
+  current.ctx.fillText('ЧАСПИК — ЗАЯВКА НА СМЕНУ', MARGIN_X, y + 18);
+  y += 56;
+
+  // Accent line
+  current.ctx.strokeStyle = '#7c3aed';
+  current.ctx.lineWidth = 4;
+  current.ctx.beginPath();
+  current.ctx.moveTo(MARGIN_X, y);
+  current.ctx.lineTo(PAGE_W - MARGIN_X, y);
+  current.ctx.stroke();
+  y += 36;
+
+  // Metadata
+  const dateStr = new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+  const sectionLabel = activeTab === 'bar' ? 'Бар' : activeTab === 'kitchen' ? 'Кухня' : 'Все разделы';
+
+  const meta: Array<[string, string]> = [
+    ['Точка / Склад:', pointLabel],
+    ['Дата формирования:', dateStr],
+    ['Раздел выгрузки:', sectionLabel],
+    ['Выбрано позиций:', `${activeItems.length} ед.`],
+  ];
+
+  meta.forEach(([label, val]) => {
+    current.ctx.font = `700 22px ${fontStack}`;
+    current.ctx.fillStyle = '#64748b';
+    current.ctx.fillText(label, MARGIN_X, y);
+    const labelW = current.ctx.measureText(label).width;
+
+    current.ctx.font = `600 22px ${fontStack}`;
+    current.ctx.fillStyle = '#0f172a';
+    current.ctx.fillText(val, MARGIN_X + labelW + 16, y);
+    y += 36;
+  });
+
+  y += 20;
+
+  // Table header function
+  const drawTableHeader = (ctx: CanvasRenderingContext2D, yPos: number): number => {
+    const rowH = 56;
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(MARGIN_X, yPos, CONTENT_W, rowH);
+
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(MARGIN_X, yPos);
+    ctx.lineTo(PAGE_W - MARGIN_X, yPos);
+    ctx.moveTo(MARGIN_X, yPos + rowH);
+    ctx.lineTo(PAGE_W - MARGIN_X, yPos + rowH);
+    ctx.stroke();
+
+    ctx.fillStyle = '#334155';
+    ctx.font = `700 20px ${fontStack}`;
+
+    ctx.textAlign = 'center';
+    ctx.fillText('№', MARGIN_X + 25, yPos + rowH / 2);
+
+    ctx.textAlign = 'left';
+    ctx.fillText('Наименование позиции', MARGIN_X + 65, yPos + rowH / 2);
+
+    ctx.fillText('Раздел', MARGIN_X + 720, yPos + rowH / 2);
+    ctx.fillText('Кол-во', MARGIN_X + 890, yPos + rowH / 2);
+    ctx.fillText('Ед.', MARGIN_X + 1040, yPos + rowH / 2);
+    ctx.fillText('Источник / Примечание', MARGIN_X + 1150, yPos + rowH / 2);
+
+    return yPos + rowH;
+  };
+
+  y = drawTableHeader(current.ctx, y);
+
+  const rowH = 54;
+  activeItems.forEach((item, idx) => {
+    if (y + rowH > PAGE_H - MARGIN_BOTTOM) {
+      current = createPageCanvas();
+      pages.push(current.canvas);
+      y = MARGIN_TOP;
+      y = drawTableHeader(current.ctx, y);
+    }
+
+    if (idx % 2 === 1) {
+      current.ctx.fillStyle = '#f8fafc';
+      current.ctx.fillRect(MARGIN_X, y, CONTENT_W, rowH);
+    }
+
+    const centerY = y + rowH / 2;
+    const sectionName = item.section === 'bar' ? 'Бар' : 'Кухня';
+    const sourceText = item.source === 'ttk' ? `ТТК: ${item.ttkSources?.join(', ') || 'Рецептура'}` : item.comment || 'Вручную';
+
+    current.ctx.fillStyle = '#64748b';
+    current.ctx.font = `600 19px ${fontStack}`;
+    current.ctx.textAlign = 'center';
+    current.ctx.fillText(String(idx + 1), MARGIN_X + 25, centerY);
+
+    current.ctx.textAlign = 'left';
+    current.ctx.fillStyle = '#0f172a';
+    current.ctx.font = `700 20px ${fontStack}`;
+    current.ctx.fillText(item.name, MARGIN_X + 65, centerY);
+
+    current.ctx.fillStyle = item.section === 'bar' ? '#2563eb' : '#0d9488';
+    current.ctx.font = `700 19px ${fontStack}`;
+    current.ctx.fillText(sectionName, MARGIN_X + 720, centerY);
+
+    current.ctx.fillStyle = '#0f172a';
+    current.ctx.font = `800 21px ${fontStack}`;
+    current.ctx.fillText(String(item.qty), MARGIN_X + 890, centerY);
+
+    current.ctx.fillStyle = '#475569';
+    current.ctx.font = `600 19px ${fontStack}`;
+    current.ctx.fillText(item.unit, MARGIN_X + 1040, centerY);
+
+    current.ctx.fillStyle = '#64748b';
+    current.ctx.font = `italic 18px ${fontStack}`;
+    current.ctx.fillText(sourceText, MARGIN_X + 1150, centerY);
+
+    current.ctx.strokeStyle = '#e2e8f0';
+    current.ctx.lineWidth = 1;
+    current.ctx.beginPath();
+    current.ctx.moveTo(MARGIN_X, y + rowH);
+    current.ctx.lineTo(PAGE_W - MARGIN_X, y + rowH);
+    current.ctx.stroke();
+
+    y += rowH;
+  });
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  pages.forEach((canvasEl, pageIdx) => {
+    if (pageIdx > 0) doc.addPage();
+    const imgData = canvasEl.toDataURL('image/png');
+    doc.addImage(imgData, 'PNG', 0, 0, 210, 297, undefined, 'FAST');
+  });
+
+  const safePoint = (pointCode || 'POINT').replace(/[^a-zA-Z0-9_-]/g, '');
+  const filename = `Заявка_${safePoint}_${new Date().toISOString().slice(0, 10)}.pdf`;
+  doc.save(filename);
+}

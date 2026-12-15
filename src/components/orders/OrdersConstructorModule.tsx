@@ -23,6 +23,7 @@ import {
 import { triggerHaptic } from '../../lib/telegram';
 import { formatDateRu } from '../../data/revisionDefaults';
 import type { User, TtkCardItem } from '../../types';
+import { generateOrderPdf } from '../../lib/pdfExport';
 import * as pdfMakeImport from 'pdfmake/build/pdfmake';
 import * as pdfFontsImport from 'pdfmake/build/vfs_fonts';
 
@@ -343,135 +344,23 @@ export const OrdersConstructorModule: React.FC<OrdersConstructorModuleProps> = (
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
+    const activeItems = items.filter((i) => i.qty > 0);
+    if (activeItems.length === 0) {
+      alert('В заявке не выбрано ни одной позиции с количеством больше 0. Укажите количество перед выгрузкой в PDF.');
+      return;
+    }
+
     setIsExportingPdf(true);
     triggerHaptic('medium');
 
     try {
-      const pdfMake = getPdfMakeInstance();
-      const dateRu = formatDateRu(new Date().toISOString().slice(0, 10));
-      const activeItems = items.filter((i) => i.qty > 0);
-
-      const barItems = activeItems.filter((i) => i.section === 'bar');
-      const kitchenItems = activeItems.filter((i) => i.section === 'kitchen');
-
-      const bodyRows: Array<Array<any>> = [
-        [
-          { text: '№', style: 'th', alignment: 'center' },
-          { text: 'Наименование позиции', style: 'th' },
-          { text: 'Раздел', style: 'th', alignment: 'center' },
-          { text: 'Кол-во', style: 'th', alignment: 'right' },
-          { text: 'Ед.', style: 'th', alignment: 'center' },
-          { text: 'Источник / Примечание', style: 'th' },
-        ],
-      ];
-
-      let rowIndex = 1;
-      barItems.forEach((item) => {
-        bodyRows.push([
-          { text: String(rowIndex++), style: 'tdCenter' },
-          { text: item.name, style: 'tdName' },
-          { text: 'Бар', style: 'tdSectionBar', alignment: 'center' },
-          { text: String(item.qty), style: 'tdQty', alignment: 'right' },
-          { text: item.unit, style: 'tdCenter', alignment: 'center' },
-          {
-            text: item.source === 'ttk' ? `ТТК: ${item.ttkSources?.join(', ') || 'Рецептура'}` : item.comment || 'Вручную',
-            style: 'tdNote',
-          },
-        ]);
+      await generateOrderPdf({
+        pointLabel,
+        pointCode: resolvedPointCode,
+        activeTab,
+        items,
       });
-
-      kitchenItems.forEach((item) => {
-        bodyRows.push([
-          { text: String(rowIndex++), style: 'tdCenter' },
-          { text: item.name, style: 'tdName' },
-          { text: 'Кухня', style: 'tdSectionKitchen', alignment: 'center' },
-          { text: String(item.qty), style: 'tdQty', alignment: 'right' },
-          { text: item.unit, style: 'tdCenter', alignment: 'center' },
-          {
-            text: item.source === 'ttk' ? `ТТК: ${item.ttkSources?.join(', ') || 'Рецептура'}` : item.comment || 'Вручную',
-            style: 'tdNote',
-          },
-        ]);
-      });
-
-      if (activeItems.length === 0) {
-        bodyRows.push([
-          { text: '1', style: 'tdCenter' },
-          { text: 'Позиции не выбраны (укажите количество)', style: 'tdName' },
-          { text: '—', style: 'tdCenter' },
-          { text: '0', style: 'tdCenter' },
-          { text: 'шт', style: 'tdCenter' },
-          { text: 'Сформируйте заявку плюсиками', style: 'tdNote' },
-        ]);
-      }
-
-      const docDefinition = {
-        pageOrientation: 'portrait',
-        pageMargins: [36, 36, 36, 36],
-        content: [
-          {
-            columns: [
-              { text: 'ЧАСПИК · КОНСТРУКТОР ЗАЯВОК', style: 'docSubHeader' },
-              { text: dateRu, alignment: 'right', style: 'docSubHeader' },
-            ],
-            margin: [0, 0, 0, 8],
-          },
-          { text: `Заявка по точке: ${pointLabel}`, style: 'docTitle' },
-          {
-            canvas: [{ type: 'line', x1: 0, y1: 0, x2: 523, y2: 0, lineWidth: 2, lineColor: '#2563EB' }],
-            margin: [0, 4, 0, 14],
-          },
-          {
-            columns: [
-              { text: `Всего позиций в заявке: ${activeItems.length}`, style: 'metaBox' },
-              { text: `Бар: ${barItems.length} | Кухня: ${kitchenItems.length}`, style: 'metaBoxRight', alignment: 'right' },
-            ],
-            margin: [0, 0, 0, 12],
-          },
-          {
-            table: {
-              headerRows: 1,
-              widths: [28, '*', 54, 52, 38, 140],
-              body: bodyRows,
-            },
-            layout: {
-              hLineWidth: () => 0.5,
-              vLineWidth: () => 0.5,
-              hLineColor: () => '#cbd5e1',
-              vLineColor: () => '#cbd5e1',
-              paddingLeft: () => 6,
-              paddingRight: () => 6,
-              paddingTop: () => 5,
-              paddingBottom: () => 5,
-            },
-          },
-          {
-            text: `Документ сформирован автоматически в системе ЧасПик · ${dateRu}`,
-            style: 'footerNote',
-            alignment: 'center',
-            margin: [0, 24, 0, 0],
-          },
-        ],
-        styles: {
-          docSubHeader: { fontSize: 10, bold: true, color: '#64748b' },
-          docTitle: { fontSize: 18, bold: true, color: '#0f172a' },
-          metaBox: { fontSize: 10, bold: true, color: '#334155' },
-          metaBoxRight: { fontSize: 10, bold: true, color: '#334155' },
-          th: { fontSize: 9, bold: true, fillColor: '#f1f5f9', color: '#1e293b' },
-          tdCenter: { fontSize: 9, color: '#475569' },
-          tdName: { fontSize: 9, bold: true, color: '#0f172a' },
-          tdSectionBar: { fontSize: 9, bold: true, color: '#2563eb' },
-          tdSectionKitchen: { fontSize: 9, bold: true, color: '#0d9488' },
-          tdQty: { fontSize: 9, bold: true, color: '#0f172a' },
-          tdNote: { fontSize: 8, color: '#64748b', italics: true },
-          footerNote: { fontSize: 8, color: '#94a3b8' },
-        },
-        defaultStyle: { font: 'Roboto' },
-      };
-
-      const filename = `Заявка_${resolvedPointCode}_${new Date().toISOString().slice(0, 10)}.pdf`;
-      pdfMake.createPdf(docDefinition).download(filename);
     } catch (e) {
       console.error('Failed to generate PDF:', e);
       alert('Не удалось сгенерировать PDF. Проверьте консоль.');
